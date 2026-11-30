@@ -61,6 +61,7 @@ namespace Fraxinus.GPUBatcher
         public event Action<int> chunkWritten;
 
         public Action initializeCallback { get; set; }
+        internal Func<bool> canInitialize { get; set; }
         public Action shutdownCallback { get; set; }
 
         private readonly List<int> _registeredProtos = new();
@@ -108,6 +109,7 @@ namespace Fraxinus.GPUBatcher
         public bool Initialize()
         {
             if (isRegistered) return true;
+            if (canInitialize != null && !canInitialize()) return false;
             if (!GPUBatcherRenderer.canSubmitDraws) return false;
 
             var instance = GPUBatcherRenderer.instance;
@@ -140,7 +142,7 @@ namespace Fraxinus.GPUBatcher
                 }
             }
 
-            return true;
+            return isRegistered;
         }
 
         // frees all tracked chunks and unregisters all prototypes

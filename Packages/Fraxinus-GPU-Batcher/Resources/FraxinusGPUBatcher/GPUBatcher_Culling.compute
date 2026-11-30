@@ -6,9 +6,9 @@
 #pragma use_dxc vulkan metal
 
 #if UNITY_VERSION >= 600000
-#pragma only_renderers d3d11 vulkan metal webgpu playstation xboxseries switch
+#pragma only_renderers d3d11 gles3 vulkan metal webgpu playstation xboxseries switch
 #else
-#pragma only_renderers d3d11 vulkan metal playstation xboxseries switch
+#pragma only_renderers d3d11 gles3 vulkan metal playstation xboxseries switch
 #endif
 
 // camera culling kernels
@@ -25,8 +25,8 @@
 #pragma kernel CullInstancesShadow
 #pragma kernel FinalizeShadowDrawArgs
 
-#include "GPUBatcher_Common.hlsl"
-#include "GPUBatcher_HZB.hlsl"
+#include "Packages/com.bluewhitebow.fraxinus-gpu-batcher/Shaders/Compute/GPUBatcher_Common.hlsl"
+#include "Packages/com.bluewhitebow.fraxinus-gpu-batcher/Shaders/Compute/GPUBatcher_HZB.hlsl"
 
 // instance data
 StructuredBuffer<InstanceInput> _Instances;

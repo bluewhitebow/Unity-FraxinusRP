@@ -64,7 +64,7 @@ Renderer Graph 支持 Forward、Forward+、Stencil Deferred、Deferred+ 与 GPU 
 
 五个包目录与 Duckov-Recovered 中的对应包保持同步。各 UPM 包保留自己的版本号。四个配套包及选装的 GPU Batcher 应来自同一份 checkout 或同一个 Git 提交；版本号相同不代表官方包与定制分支可以互换。依赖示例包含全部五个包，不需要 GPU Batcher 时可省略它的条目。
 
-**GPU Batcher 在设备支持时，可通过 Unity 6 或团结引擎 1.8.0+（2022.3.62t2 起）注册、剔除并绘制实例。** 在官方 Unity 2022.3 中，GameObject 和地形植被使用 Unity 自身的渲染器。对于已有的纯烘焙组，可用 Expand 恢复 GameObject。两个原生后端均通过配套的 Core、FraxinusRP 和 Shader Graph 支持原生相机及阴影绘制、保守的 `CullingGroup` 遮挡和 SpeedTree 风捕获。升级步骤和版本要求见 [GPU Batcher 状态与配置](docs/Usage.zh-CN.md#可选-gpu-batcher)。
+**GPU Batcher 在设备支持时，可通过 Unity 6 或团结引擎 1.8.0+（2022.3.62t2 起）注册、剔除并绘制实例。** 在官方 Unity 2022.3 中，GameObject 和地形植被使用 Unity 自身的渲染器。对于已有的纯烘焙组，可用 Expand 恢复 GameObject。BRG 后端通过配套的 Core、FraxinusRP 和 Shader Graph 支持原生相机及阴影绘制、保守的 `CullingGroup` 遮挡和 SpeedTree 风捕获。升级步骤和版本要求见 [GPU Batcher 状态与配置](docs/Usage.zh-CN.md#可选-gpu-batcher)。
 
 ## 开始使用
 

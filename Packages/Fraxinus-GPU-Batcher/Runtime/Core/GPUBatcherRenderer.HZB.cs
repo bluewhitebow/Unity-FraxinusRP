@@ -26,6 +26,10 @@ namespace Fraxinus.GPUBatcher
             public int mipCount;
             public int[] mipBoundsFlat;
             public bool hzbValid;
+            public uint buildVersion;
+#if UNITY_EDITOR
+            public EditorHZBCull lastCull;
+#endif
 
             // previous frame's camera data for pass 0
             public Matrix4x4 prevViewProjMatrix;
@@ -133,6 +137,8 @@ namespace Fraxinus.GPUBatcher
         internal void DisableCameraHZB(int cameraId)
         {
             if (_deferredContexts.TryGetValue(cameraId, out var camera)) camera.useHZB = false;
+            if (_cameraHZBStates.TryGetValue(cameraId, out var state))
+                state.hzbValid = state.prevDataValid = false;
         }
 
         internal int GetPendingCullingSplitCount(int cameraId) =>
@@ -184,6 +190,8 @@ namespace Fraxinus.GPUBatcher
 
         internal bool isGPUOcclusionEnabled => SystemInfo.supportsComputeShaders &&
                                                _config.useGPUOcclusionCulling &&
+                                               SystemInfo.IsFormatSupported(UnityEngine.Experimental.Rendering.GraphicsFormat.R32_SFloat,
+                                                   UnityEngine.Experimental.Rendering.FormatUsage.LoadStore) &&
                                                _occlusionShader != null &&
                                                _hzbDownscaleSPDKernel >= 0;
 
@@ -385,12 +393,15 @@ namespace Fraxinus.GPUBatcher
             state.hzbAtlas.name = "FraxinusGPUBatcher_HZB_Atlas";
             state.hzbAtlas.filterMode = FilterMode.Point;
             state.hzbAtlas.wrapMode = TextureWrapMode.Clamp;
-            state.hzbAtlas.Create();
-
             state.hzbRTHandle?.Release();
+            state.hzbRTHandle = null;
+            state.hzbValid = state.prevDataValid = false;
+            if (!state.hzbAtlas.Create())
+            {
+                DestroyRT(ref state.hzbAtlas);
+                return;
+            }
             state.hzbRTHandle = RTHandles.Alloc(state.hzbAtlas);
-
-            state.hzbValid = false;
         }
 
         private void BindHZBAtlasUniforms(CommandBuffer cmd, ComputeShader shader, CameraHZBState hzbState)
@@ -429,11 +440,16 @@ namespace Fraxinus.GPUBatcher
                 return;
 
             // texture pre-created on main thread; skip if atlas missing or dimensions changed
-            if (hzbState.hzbAtlas == null) return;
+            if (hzbState.hzbAtlas == null)
+            {
+                hzbState.hzbValid = hzbState.prevDataValid = false;
+                return;
+            }
             int expectedW = math.max(1, depthWidth >> k_firstDepthMipIndex);
             int expectedH = math.max(1, depthHeight >> k_firstDepthMipIndex);
             if (hzbState.topMipWidth != expectedW || hzbState.topMipHeight != expectedH)
             {
+                hzbState.hzbValid = hzbState.prevDataValid = false;
                 if (!_warnedHZBSizeMismatch)
                 {
                     _warnedHZBSizeMismatch = true;
@@ -486,6 +502,7 @@ namespace Fraxinus.GPUBatcher
             hzbState.prevFacingDir = camera.facingDirection;
             hzbState.prevRadialDir = camera.radialDirection;
             hzbState.prevDataValid = true;
+            ++hzbState.buildVersion;
         }
 
     }

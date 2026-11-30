@@ -320,6 +320,7 @@ namespace Fraxinus.GPUBatcher
             var link = AllocChunk();
             if (!link.isValid)
             {
+                if (_runningIndirect) _indirectFailure = "Could not allocate a Terrain detail chunk.";
                 Debug.LogWarning($"TerrainGPUBatcherRegisterer[Details]: Failed to allocate BRG chunk for detail chunk ({detailChunkCoord.x},{detailChunkCoord.y})");
 #if DEBUG
                 s_markerUploadChunk.End();
@@ -329,6 +330,7 @@ namespace Fraxinus.GPUBatcher
 
             float detailRenderDist = Mathf.Min(_detailDistance, s_detailRenderDistance);
             float instanceCullDist = GPUBatcherConfig.instance.cullDetailsAtDetailDistance ? detailRenderDist : float.MaxValue;
+            if (_runningIndirect) _pendingIndirectWrites[link.id] = instArray.Length;
             WriteChunk(link, instArray, bounds, detailRenderDist, instanceCullDistance: instanceCullDist);
 
 #if DEBUG
@@ -365,6 +367,7 @@ namespace Fraxinus.GPUBatcher
                 if (!_debugSkipBRGUpload)
                 {
                     var link = new ChunkLink(chunkId);
+                    if (_runningIndirect) _pendingIndirectWrites.Remove(chunkId);
                     _totalLoadedDetailInstances -= GetTotalChunkInstanceCount(link);
                     ReleaseChunk(link);
                 }
@@ -729,6 +732,7 @@ namespace Fraxinus.GPUBatcher
         // force-completes and disposes all in-flight extraction jobs
         private void FlushPendingJobs()
         {
+            s_pendingJobCount = math.max(0, s_pendingJobCount - _pendingJobs.Count);
             for (int i = 0; i < _pendingJobs.Count; i++)
             {
                 try

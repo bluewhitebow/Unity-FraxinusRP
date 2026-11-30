@@ -43,6 +43,8 @@ namespace Fraxinus.GPUBatcher
         [SerializeField, Min(10f)] float _chunkSize = 256f;
         [SerializeField, Tooltip("Max render distance per chunk (0 = no limit)")]
         float _cullDistance = 0f;
+        [SerializeField, Tooltip("Allow the experimental single-camera Indirect backend to take ownership of this group in Play mode.")]
+        bool _allowIndirectRendering;
 #if UNITY_EDITOR
         [SerializeField, Tooltip("When enabled, instances with different property overrides (e.g. crossfade, shadow settings) " +
             "will register as separate prototypes. When disabled, all instances of the same prefab share one prototype.")]
@@ -62,6 +64,24 @@ namespace Fraxinus.GPUBatcher
         readonly HashSet<GPUBatcherGameObjectLink> _trackedLinks = new(); // every wired link this group owns, cleared on Shutdown
         readonly HashSet<Renderer> _hiddenRenderers = new();
         readonly HashSet<LODGroup> _disabledLodGroups = new();
+        int[] _indirectSourcePrototypes; // per scene object, including material and layer overrides
+        int _indirectLayerMask;
+        public bool allowIndirectRendering
+        {
+            get => _allowIndirectRendering;
+            set
+            {
+                if (value == _allowIndirectRendering) return;
+                _allowIndirectRendering = value;
+                if (GPUBatcherRenderer.selectedBackend != GPUBatcherBackendKind.Indirect || !isActiveAndEnabled) return;
+                Shutdown();
+                if (_converted && value) Initialize();
+            }
+        }
+
+        protected override bool CanUseSelectedBackend() =>
+            GPUBatcherRenderer.selectedBackend != GPUBatcherBackendKind.Indirect ||
+            (_allowIndirectRendering && Application.isPlaying && _converted);
 
         public bool isConverted => _converted;
         public int chunkCount => _cachedChunks?.Length ?? 0;
@@ -98,6 +118,18 @@ namespace Fraxinus.GPUBatcher
         {
             if (!_converted || _cachedChunks == null || _cachedChunks.Length == 0) return;
 
+            if (GPUBatcherRenderer.selectedBackend == GPUBatcherBackendKind.Indirect)
+            {
+                if (!PrepareIndirectSources())
+                {
+                    Debug.LogWarning($"GPU Batcher Indirect: '{name}' will use its scene renderers. Check the Main Camera, mesh/material support and converted source links.", this);
+                    Shutdown(); // release any signatures retained by the partial preflight
+                    return;
+                }
+                UploadCachedChunks();
+                return;
+            }
+
             if (_globalProtoIndices == null || _globalProtoIndices.Length != _prototypeSources.Count)
                 _globalProtoIndices = new int[_prototypeSources.Count];
             if (_prototypeSourceHashes == null || _prototypeSourceHashes.Length != _prototypeSources.Count)
@@ -124,6 +156,45 @@ namespace Fraxinus.GPUBatcher
             GPUBatcherSystem.RequestSnapAllViews();
         }
 
+        bool PrepareIndirectSources()
+        {
+            if (_sourceObjects.Count == 0) return false;
+            // Validate the complete cache before writing any chunks. An unlinked slot
+            // would otherwise draw alongside its source renderer.
+            var mapped = new bool[_sourceObjects.Count];
+            foreach (var chunk in _cachedChunks)
+            {
+                if (chunk.instances == null || chunk.instances.Length == 0) continue;
+                if (chunk.sourceObjectIndices == null || chunk.sourceObjectIndices.Length != chunk.instances.Length) return false;
+                foreach (int index in chunk.sourceObjectIndices)
+                {
+                    if ((uint)index >= (uint)mapped.Length || mapped[index]) return false;
+                    mapped[index] = true;
+                }
+            }
+
+            _indirectSourcePrototypes = new int[_sourceObjects.Count];
+            _indirectLayerMask = 0;
+            for (int i = 0; i < _sourceObjects.Count; i++)
+            {
+                var go = _sourceObjects[i];
+                if (!mapped[i] || !go || !go.TryGetComponent<GPUBatcherGameObjectLink>(out var link) ||
+                    link.group != this || !link.enabled || !GPUBatcherSystem.CanTakeIndirectSource(go)) return false;
+                int prototype = RegisterRenderSignatureFromPrefab(go);
+                if (prototype < 0) return false;
+                _indirectSourcePrototypes[i] = prototype;
+                _indirectLayerMask |= 1 << go.layer;
+            }
+            return GPUBatcherRenderer.HasIndirectSourceCamera(_indirectLayerMask);
+        }
+
+        void LateUpdate()
+        {
+            if (_indirectSourcePrototypes != null &&
+                (!_allowIndirectRendering || !GPUBatcherRenderer.HasIndirectSourceCamera(_indirectLayerMask)))
+                Shutdown();
+        }
+
         // write GPU chunks from _cachedChunks; prototypes must already be registered
         void UploadCachedChunks()
         {
@@ -148,16 +219,28 @@ namespace Fraxinus.GPUBatcher
 
                 // remap local prototype indices to global
                 var instances = new NativeArray<InstanceData>(cached.instances.Length, Allocator.TempJob);
+                var bounds = cached.bounds;
                 for (int i = 0; i < cached.instances.Length; i++)
                 {
                     var inst = cached.instances[i];
                     int localProto = inst.signatureIndex;
-                    inst.signatureIndex = (localProto >= 0 && localProto < _globalProtoIndices.Length)
-                        ? _globalProtoIndices[localProto] : -1;
+                    if (_indirectSourcePrototypes != null)
+                    {
+                        int src = cached.sourceObjectIndices[i];
+                        inst.signatureIndex = _indirectSourcePrototypes[src];
+                        var t = _sourceObjects[src].transform;
+                        inst.position = t.position;
+                        inst.rotation = t.rotation;
+                        inst.scale = t.lossyScale;
+                        bounds.Encapsulate(_sourceObjects[src].GetComponent<MeshRenderer>().bounds);
+                    }
+                    else
+                        inst.signatureIndex = (localProto >= 0 && localProto < _globalProtoIndices.Length)
+                            ? _globalProtoIndices[localProto] : -1;
                     instances[i] = inst;
                 }
 
-                WriteChunk(link, instances, cached.bounds, _cullDistance);
+                WriteChunk(link, instances, bounds, _cullDistance);
                 instances.Dispose();
             }
         }
@@ -167,8 +250,14 @@ namespace Fraxinus.GPUBatcher
             ReleaseSourceRenderers();
 
             foreach (var link in _trackedLinks)
-                if (link != null) link.instanceLink = InstanceLink.invalid;
+                if (link != null)
+                {
+                    link.instanceLink = InstanceLink.invalid;
+                    link.indirectOwnsRenderer = false;
+                }
             _trackedLinks.Clear();
+            _indirectSourcePrototypes = null;
+            _indirectLayerMask = 0;
 
             _globalProtoIndices = null;
             _prototypeSourceHashes = null;
@@ -178,6 +267,8 @@ namespace Fraxinus.GPUBatcher
 
         internal void RegisterClonedInstance(GPUBatcherGameObjectLink link)
         {
+            // Indirect ownership is explicit and restricted to converted scene objects.
+            if (GPUBatcherRenderer.selectedBackend == GPUBatcherBackendKind.Indirect) return;
             if (!_registered || !_primaryChunk.isValid) return;
 
             // skip existing source objects (fires after domain reload when _instanceLink resets)
@@ -272,6 +363,7 @@ namespace Fraxinus.GPUBatcher
             var sourceIndices = _cachedChunks[cachedIdx].sourceObjectIndices;
             if (sourceIndices == null) return;
 
+            bool indirect = _indirectSourcePrototypes != null;
             for (int i = 0; i < sourceIndices.Length; i++)
             {
                 int srcIdx = sourceIndices[i];
@@ -288,14 +380,25 @@ namespace Fraxinus.GPUBatcher
                 }
 
                 var goLink = go.GetComponent<GPUBatcherGameObjectLink>();
+                if (indirect && (goLink == null || goLink.group != this || (!_trackedLinks.Contains(goLink) &&
+                    (!goLink.enabled || !GPUBatcherSystem.CanTakeIndirectSource(go)))))
+                {
+                    // The source may have changed while its deferred chunk was being uploaded.
+                    var rejected = GetInstanceLink(chunkLink, i);
+                    if (rejected.isValid) registration.SetEnabledUnsafe(rejected, false);
+                    continue;
+                }
                 if (goLink != null)
                 {
                     var link = GetInstanceLink(chunkLink, i);
                     goLink.instanceLink = link;
 
                     int srcProtoIdx = (srcIdx < _sourceProtoIndices.Count) ? _sourceProtoIndices[srcIdx] : -1;
-                    goLink.globalProtoIndex = (srcProtoIdx >= 0 && srcProtoIdx < _globalProtoIndices.Length)
-                        ? _globalProtoIndices[srcProtoIdx] : -1;
+                    if (_indirectSourcePrototypes != null)
+                        goLink.globalProtoIndex = _indirectSourcePrototypes[srcIdx];
+                    else
+                        goLink.globalProtoIndex = (srcProtoIdx >= 0 && srcProtoIdx < _globalProtoIndices.Length)
+                            ? _globalProtoIndices[srcProtoIdx] : -1;
 
                     if (!link.isValid) continue;
                     if (goLink.globalProtoIndex < 0)
@@ -307,6 +410,7 @@ namespace Fraxinus.GPUBatcher
 
                     _trackedLinks.Add(goLink);
                     HideSourceRenderers(go);
+                    goLink.indirectOwnsRenderer = _indirectSourcePrototypes != null;
 
                     if (!goLink.shouldRender)
                         registration.SetEnabledUnsafe(link, false);
@@ -410,6 +514,11 @@ namespace Fraxinus.GPUBatcher
         internal void NotifySourceChanged()
         {
             if (!_converted)
+                return;
+            // Indirect is a Play-mode opt-in. Setting forceRenderingOff itself generates
+            // a renderer change notification; rebuilding converted source caches here
+            // would repeatedly release and retake the same scene objects.
+            if (_indirectSourcePrototypes != null)
                 return;
             RebuildPrototypes();
         }
@@ -557,7 +666,7 @@ namespace Fraxinus.GPUBatcher
             if (this == null || !_converted || !GPUBatcherRenderer.canSubmitDraws) return;
 
             // fast path: size/mode changed but prototypes didn't - re-chunk without the full rebuild
-            if (!needsProtos && _registered && _sourceObjects.Count > 0
+            if (!needsProtos && _registered && _indirectSourcePrototypes == null && _sourceObjects.Count > 0
                 && _globalProtoIndices != null && _globalProtoIndices.Length == _prototypeSources.Count)
             {
                 RechunkInPlace();

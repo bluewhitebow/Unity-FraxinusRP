@@ -22,24 +22,6 @@ namespace Fraxinus.GPUBatcher.Editor
     {
         static float s_gatheredPadding = 1f;
 
-        [SettingsProvider]
-        private static SettingsProvider CreateProjectSettings()
-        {
-            if (!Rendering.BRGIndirectSubmission.hasNativeApi) return null;
-            UnityEditor.Editor configEditor = null;
-            return new SettingsProvider("Project/Graphics/Fraxinus GPU Batcher", SettingsScope.Project)
-            {
-                keywords = new[] { "GPU Batcher", "BRG", "HZB", "Occlusion", "Culling", "LOD" },
-                activateHandler = (_, _) => GPUBatcherConfig.GetOrCreateProjectConfig(),
-                guiHandler = _ =>
-                {
-                    CreateCachedEditor(GPUBatcherConfig.instance, typeof(GPUBatcherConfigEditor), ref configEditor);
-                    configEditor.OnInspectorGUI();
-                },
-                deactivateHandler = () => DestroyImmediate(configEditor)
-            };
-        }
-
         public override void OnInspectorGUI()
         {
             if (!Rendering.BRGIndirectSubmission.hasNativeApi)
@@ -87,15 +69,6 @@ namespace Fraxinus.GPUBatcher.Editor
                 }
                 EditorGUILayout.EndHorizontal();
             }
-
-            EditorGUILayout.Space();
-
-            // button to open the system window
-            if (GUILayout.Button("Open System Window", GUILayout.Height(30)))
-            {
-                GPUBatcherRendererWindow.ShowWindow();
-            }
-            GPUBatcherInspectorGUI.DrawRenderingDebuggerButton();
 
             EditorGUILayout.Space();
 
@@ -157,7 +130,7 @@ namespace Fraxinus.GPUBatcher.Editor
         }
 
         // caller must handle SerializedObject.Update() / ApplyModifiedProperties()
-        public static void DrawConfigInspector(SerializedObject configSO, GPUBatcherConfig config)
+        private static void DrawConfigInspector(SerializedObject configSO, GPUBatcherConfig config)
         {
             float savedLabelWidth = EditorGUIUtility.labelWidth;
             EditorGUIUtility.labelWidth = 240f;
@@ -168,6 +141,25 @@ namespace Fraxinus.GPUBatcher.Editor
             {
                 enterChildren = false;
                 if (prop.name == "m_Script") continue;
+
+                if (prop.name == nameof(GPUBatcherConfig.backend))
+                {
+                    EditorGUILayout.PropertyField(prop);
+                    if (config == GPUBatcherConfig.instance)
+                    {
+                        var active = GPUBatcherRenderer.activeBackend;
+                        EditorGUILayout.LabelField("Active Backend", active?.ToString() ?? "No active renderer");
+                        if (active == GPUBatcherBackendKind.Indirect && GPUBatcherRenderer.initializedRenderer is { } renderer)
+                        {
+                            var viewCounts = $"Game {renderer.lastGameIndirectDraws}   /   Scene {renderer.lastSceneIndirectDraws}";
+                            EditorGUILayout.LabelField("Last Indirect Draw Calls", viewCounts);
+                            EditorGUILayout.LabelField("Last Main Camera Occlusion", renderer.GetLastHZBCull(Camera.main));
+                        }
+                        if (UnityEngine.FrameDebugger.enabled)
+                            EditorGUILayout.HelpBox("Frame Debugger is enabled. Capture a new frame after switching backends to inspect its draw calls.", MessageType.Info);
+                    }
+                    continue;
+                }
 
                 if (prop.name is "gatheredMaxChunks" or "gatheredPoolCapacity" or "gatheredMaxInstances")
                 {
@@ -183,7 +175,7 @@ namespace Fraxinus.GPUBatcher.Editor
                     EditorGUI.BeginDisabledGroup(!compatible);
                     EditorGUILayout.PropertyField(prop, true);
                     if (config.useGPUOcclusionCulling && !GPUBatcherConfig.hzbRetestPassCompatible)
-                        EditorGUILayout.LabelField("  Requires URP or HDRP depth prepass patch", EditorStyles.miniLabel);
+                        EditorGUILayout.LabelField("  Requires the Fraxinus depth prepass injection.", EditorStyles.miniLabel);
                     EditorGUI.EndDisabledGroup();
                     EditorGUI.indentLevel--;
                     continue;
@@ -199,7 +191,7 @@ namespace Fraxinus.GPUBatcher.Editor
                 // gray out shadow caster occlusion when occlusion culling is off
                 if (prop.name == "shadowCasterOcclusion")
                 {
-                    DrawProperty(prop, !config.useGPUOcclusionCulling, indented: true);
+                    DrawProperty(prop, !config.useGPUOcclusionCulling || config.backend == GPUBatcherBackendKind.Indirect, indented: true);
                     continue;
                 }
 

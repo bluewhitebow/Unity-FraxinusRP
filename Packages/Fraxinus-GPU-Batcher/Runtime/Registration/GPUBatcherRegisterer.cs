@@ -29,12 +29,16 @@ namespace Fraxinus.GPUBatcher
         {
             if (_registration != null) return;
             _registration = new GPUBatcherRegistrationTracker(GetType().Name);
+            _registration.canInitialize = () => this != null && isActiveAndEnabled && CanUseSelectedBackend();
             _registration.initializeCallback = () => OnInitialize();
             _registration.shutdownCallback = () => OnShutdown();
             _registration.chunkWritten += OnChunkWritten;
         }
 
         #region Unity Lifecycle
+
+        // Checked by the tracker as well: changing backend can replay registrations directly.
+        protected virtual bool CanUseSelectedBackend() => true;
 
         protected virtual void OnEnable()
         {

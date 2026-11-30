@@ -53,7 +53,7 @@ namespace FraxinusEngine.Rendering.Ultra
             var renderer = cameraData.renderer;
             var gBufferPass = renderer.GetModule<GBufferPass>();
 
-            gBufferPass.Render(renderGraph, frameData, colorTarget, depthTarget);
+            gBufferPass.Render(renderGraph, frameData, colorTarget, depthTarget, this);
             if (cameraData.isSubContext && !renderer.GetModule<DeferredLights>().useFramebufferFetch)
             {
                 // The main camera may have copied its complete prepass depth before

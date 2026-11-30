@@ -43,13 +43,13 @@
       "folder": "FraxinusRP",
       "name": "com.bluewhitebow.fraxinus-rp",
       "version": "0.1.0",
-      "sourceCommit": "07cd2ff31e2f060f902fb44c308bc8677cae508d",
+      "sourceCommit": "86101df5e178bf25c20f912fe49b24fb9c43e511",
       "sourceProject": "Duckov-2022",
       "sourceRepository": "https://github.com/bluewhitebow/Dockov-Demo.git",
       "sourcePath": "Packages/com.bluewhitebow.fraxinus-rp",
-      "sourceState": "Synced 7 files from the Duckov-2022 changes between 26709f0 and 07cd2ff. The manifest hashes the target files with their existing line endings.",
-      "fileCount": 2195,
-      "manifestSha256": "64df3e9ad8de32016bdbe9612b9ab8eca969f2ee78300302362bc0299902c9e6"
+      "sourceState": "Synced package changes from Duckov-2022 between 3fb5e91 and 86101df. The manifest hashes the target files with their existing line endings.",
+      "fileCount": 2197,
+      "manifestSha256": "5e69cdfca3d3d30fba598ac086dae9dba6fc63bc11c30f76019736b909d84f24"
     },
     {
       "folder": "Fraxinus-GPU-Batcher",
@@ -58,31 +58,31 @@
       "sourceProject": "Duckov-2022",
       "sourceRepository": "https://github.com/bluewhitebow/Dockov-Demo.git",
       "sourcePath": "Packages/com.bluewhitebow.fraxinus-gpu-batcher",
-      "sourceCommit": "3fb5e91c6061089048078695a8d662bbeb04a363",
-      "sourceState": "Synced 21 files for standalone package import and GPU Batcher rendering from the Duckov-2022 changes between 07cd2ff and 3fb5e91. The manifest hashes the target files with their existing line endings.",
-      "fileCount": 185,
-      "manifestSha256": "0ab2a1bdcf970b684f6cf35c46cfec4085106b41ece4dc5969f283a3252534b8"
+      "sourceCommit": "86101df5e178bf25c20f912fe49b24fb9c43e511",
+      "sourceState": "Synced package changes from Duckov-2022 between 3fb5e91 and 86101df. The manifest hashes the target files with their existing line endings.",
+      "fileCount": 221,
+      "manifestSha256": "f67a7035eb52513258af3f91c18100b37fd91578cdf7863d8d7c0f270b919e82"
     }
   ],
   "latestSync": {
-    "date": "2026-11-28",
+    "date": "2026-11-30",
     "sourceProject": "Duckov-2022",
     "sourceRepository": "https://github.com/bluewhitebow/Dockov-Demo.git",
-    "sourceCommit": "3fb5e91c6061089048078695a8d662bbeb04a363",
-    "sourceBaselineCommit": "07cd2ff31e2f060f902fb44c308bc8677cae508d",
-    "previousTargetCommit": "4a2052e578cb0d25dca9f72d3b44939ed21a04c8",
+    "sourceCommit": "86101df5e178bf25c20f912fe49b24fb9c43e511",
+    "sourceBaselineCommit": "3fb5e91c6061089048078695a8d662bbeb04a363",
+    "previousTargetCommit": "bfdb89267120680675c1d2fa55596ffcd3f2f4c2",
     "mode": "incremental-package-sync",
-    "sourceState": "Synced 21 files in the GPU Batcher package for optional Fraxinus RP integration and compute buffer binding at dispatch.",
-    "fileCount": 9243,
+    "sourceState": "Synced the optional Indirect GPU Batcher backend, its integration into opaque Fraxinus render passes, packaged compute resources and Android graphics capability checks.",
+    "fileCount": 9281,
     "packages": [
+      "FraxinusRP",
       "Fraxinus-GPU-Batcher"
     ],
     "manifestAlgorithm": "SHA-256 of the concatenated records in ordinal package-relative path order. Each record is the UTF-8 path with forward slashes, NUL, lowercase hexadecimal SHA-256 of the raw target file bytes, and LF.",
     "validation": {
       "unity2022": "9 C# assemblies compiled with stock 2022.3.62f3, 0 errors, 60 warnings",
       "tuanjie": "9 C# assemblies compiled with Tuanjie 1.11.2 / 2022.3.62t19, 0 errors, 3 warnings",
-      "unity6": "10 C# assemblies compiled with 6000.0.85f2, 0 errors, 47 warnings",
-      "standaloneUnity2022": "Stock 2022.3.62f3 imported the GPU Batcher package from disk in Built-in and URP 14.0.12 projects with public Core 14.0.12. Both compiled the runtime and editor assemblies without FRAXINUS_RP. The terrain registration component left ordinary foliage rendering enabled.",
+      "unity6": "10 C# assemblies compiled with 6000.0.85f2, 0 errors, 51 warnings",
       "renderingRerun": false
     }
   },

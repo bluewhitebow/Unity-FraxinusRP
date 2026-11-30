@@ -37,7 +37,7 @@ namespace Fraxinus.GPUBatcher.Editor
 
             if (!GPUBatcherRenderer.canSubmitDraws)
             {
-                EditorGUILayout.HelpBox("Regular renderers own these objects. GPU Batcher conversion requires native BRG indirect draws and a compatible graphics device.", MessageType.Info);
+                EditorGUILayout.HelpBox("Regular renderers own these objects. GPU Batcher conversion requires a supported drawing backend and graphics device.", MessageType.Info);
                 if (group.isConverted) DrawRevertButton(group);
                 return;
             }
@@ -58,6 +58,7 @@ namespace Fraxinus.GPUBatcher.Editor
                 EditorGUILayout.PropertyField(_propCullDistance, s_cullDistance);
             }
 
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("_allowIndirectRendering"));
             serializedObject.ApplyModifiedProperties();
 
             EditorGUILayout.Space();

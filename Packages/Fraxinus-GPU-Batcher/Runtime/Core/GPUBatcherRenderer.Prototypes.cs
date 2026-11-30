@@ -318,6 +318,13 @@ namespace Fraxinus.GPUBatcher
 
             if (!_initialized) Initialize();
 
+            if (!_initialized) return -1;
+            if (usesIndirectBackend && !PrepareIndirectPrototype(signature, out var reason))
+            {
+                Debug.LogWarning($"GPU Batcher Indirect skipped '{signature.mesh.name}': {reason}");
+                ReleaseSignatureCombinedMeshes(signature);
+                return -1;
+            }
             int index = AllocOrDedup(signature, out bool isNewSlot);
             if (isNewSlot)
             {

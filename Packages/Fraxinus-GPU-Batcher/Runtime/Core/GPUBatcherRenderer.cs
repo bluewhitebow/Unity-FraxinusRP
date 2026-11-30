@@ -61,7 +61,39 @@ namespace Fraxinus.GPUBatcher
         public bool isInitialized => _initialized;
 
         /// <summary>Whether this Unity version and graphics device support the batcher's native indirect draws.</summary>
-        public static bool canSubmitDraws => Rendering.BRGIndirectSubmission.isAvailable;
+        public static bool canSubmitDraws => SupportsBackend(selectedBackend);
+
+        // During reinitialization registrations first release the backend that actually owns them.
+        public static GPUBatcherBackendKind selectedBackend =>
+            activeBackend ?? GPUBatcherConfig.instance?.backend ?? GPUBatcherBackendKind.BRG;
+
+        /// <summary>Backend that currently owns the renderer, or null before successful initialization.</summary>
+        public static GPUBatcherBackendKind? activeBackend => s_instance is { _initialized: true, _disposed: false }
+            ? s_instance._backend : (GPUBatcherBackendKind?)null;
+
+        public static event Action backendChanged;
+
+        private GPUBatcherBackendKind _backend;
+        private bool usesIndirectBackend => _backend == GPUBatcherBackendKind.Indirect;
+
+        private static bool SupportsBackend(GPUBatcherBackendKind kind)
+        {
+            // CullInstances binds chunks, visible chunk IDs, pool refs, instances, signatures,
+            // two fade buffers, draw buckets and visibility. GLES 3.1 only guarantees four SSBOs.
+            if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.OpenGLES3 &&
+                SystemInfo.maxComputeBufferInputsCompute < 9)
+                return false;
+            if (kind == GPUBatcherBackendKind.BRG) return Rendering.BRGIndirectSubmission.isAvailable;
+#if FRAXINUS_RP && (UNITY_6000_0_OR_NEWER || TUANJIE_1_8_OR_NEWER)
+            return kind == GPUBatcherBackendKind.Indirect &&
+                GraphicsSettings.currentRenderPipeline is FraxinusEngine.Rendering.Ultra.UltraRenderPipelineAsset &&
+                SystemInfo.graphicsDeviceType != GraphicsDeviceType.Null && SystemInfo.supportsComputeShaders &&
+                SystemInfo.supportsInstancing && SystemInfo.supportsIndirectArgumentsBuffer &&
+                SystemInfo.maxComputeBufferInputsVertex >= 2;
+#else
+            return false;
+#endif
+        }
 
         public static void Shutdown()
         {
@@ -269,6 +301,9 @@ namespace Fraxinus.GPUBatcher
             if (GPUBatcherConfig.instance == null)
                 return;
 
+            _backend = _config.backend;
+            if (!SupportsBackend(_backend)) return;
+            _config.ResolvePlayerComputeShaders();
             _cullingShader = _config.cullingShader;
             _uploadShader = _config.uploadShader;
 
@@ -278,28 +313,14 @@ namespace Fraxinus.GPUBatcher
                 !SupportsKernel(_cullingShader, "ResetCullingState") || !SupportsKernel(_cullingShader, "CullChunks") ||
                 !SupportsKernel(_cullingShader, "CullInstances") || !SupportsKernel(_cullingShader, "FinalizeDrawArgs") ||
                 !SupportsKernel(_uploadShader, "BatchUploadInstances") || !SupportsKernel(_uploadShader, "BatchComputeMatrices"))
-                return;
-
-            _brg = new BatchRendererGroup(OnPerformCulling, IntPtr.Zero);
-
-            _brg.SetEnabledViewTypes(new BatchCullingViewType[] {
-                BatchCullingViewType.Camera,
-                BatchCullingViewType.Light,
-#if UNITY_EDITOR
-                BatchCullingViewType.Picking,
-                BatchCullingViewType.SelectionOutline,
-#endif
-            });
-
-#if UNITY_EDITOR
-            var pickingShader = _config.pickingShader;
-            if (pickingShader != null)
             {
-                _pickingMaterial = new Material(pickingShader);
-                _pickingMaterial.hideFlags = HideFlags.HideAndDontSave;
-                _brg.SetPickingMaterial(_pickingMaterial);
+                Debug.LogWarning("Fraxinus GPU Batcher: required compute kernels are unavailable on " +
+                    SystemInfo.graphicsDeviceType + ". Source renderers will remain enabled.");
+                return;
             }
-#endif
+
+            if (!usesIndirectBackend)
+                InitializeBRG();
 
             if (_cullingShader != null)
             {
@@ -410,6 +431,7 @@ namespace Fraxinus.GPUBatcher
             RenderPipelineManager.beginContextRendering -= OnBeginContextRendering;
             RenderPipelineManager.beginContextRendering += OnBeginContextRendering;
             InitializeBakedOcclusion();
+            if (usesIndirectBackend) InitializeIndirectViews();
 
             RenderPipelineManager.beginCameraRendering -= OnBeginCameraRendering;
             RenderPipelineManager.beginCameraRendering += OnBeginCameraRendering;
@@ -787,7 +809,7 @@ namespace Fraxinus.GPUBatcher
             if (!_updateRanThisFrame)
                 SystemUpdate();
 #endif
-            CaptureSpeedTreeWind(ctx);
+            if (!usesIndirectBackend) CaptureSpeedTreeWind(ctx);
         }
 
 
@@ -844,6 +866,7 @@ namespace Fraxinus.GPUBatcher
         private void OnEndCameraRendering(ScriptableRenderContext ctx, Camera camera)
         {
             ViewID viewID = GPUBatcherHelpers.GetViewID(camera);
+            ReleaseIndirectView(camera);
             if (_cameraRenderData.TryGetValue(viewID, out var camData))
             {
                 _cameraPoolNextIndex = camData.cameraPoolSnapshot;
@@ -904,6 +927,9 @@ namespace Fraxinus.GPUBatcher
 
         private void Cleanup()
         {
+#if UNITY_EDITOR
+            lastGameIndirectDraws = lastSceneIndirectDraws = 0;
+#endif
             _chunkSystemInitialized = false;
             _crossfadeTimeScale = 1f;
             _protoFadeElapsed = 0;
@@ -928,6 +954,7 @@ namespace Fraxinus.GPUBatcher
 
             GPUBatcherObjectChangeTracker.Dispose();
             CleanupBakedOcclusion();
+            CleanupIndirectViews();
 
             _brg?.Dispose();
             _brg = null;
@@ -1010,6 +1037,7 @@ namespace Fraxinus.GPUBatcher
             if (_disposed)
                 throw new ObjectDisposedException(nameof(GPUBatcherRenderer));
 
+            var previousBackend = activeBackend;
             var prevRegistrations = new List<GPUBatcherRegistrationTracker>(_registrations);
             ShutdownAllRegistrations();
 
@@ -1041,10 +1069,13 @@ namespace Fraxinus.GPUBatcher
             _compactionCooldown = 0;
 
             Initialize();
-            if (!_initialized) return;
+            if (_initialized)
+                foreach (var reg in prevRegistrations)
+                    reg.Initialize();
 
-            foreach (var reg in prevRegistrations)
-                reg.Initialize();
+            if (previousBackend != activeBackend)
+                backendChanged?.Invoke();
+            if (!_initialized) return;
 
             LogMessageDevelopment($"GPUBatcherRenderer: Reinitialized {prevRegistrations.Count} registrations");
         }

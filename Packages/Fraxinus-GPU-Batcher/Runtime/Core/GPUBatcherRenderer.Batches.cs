@@ -250,12 +250,57 @@ namespace Fraxinus.GPUBatcher
 
         private struct BatchInfo
         {
+            public Mesh mesh;
+            public Material material;
             public BatchID batchID;
             public BatchMeshID meshID;
             public BatchMaterialID materialID;
             public int signatureIndex;
             public int lodLevel;
             public int submeshIndex;
+        }
+
+        private struct IndirectCameraBatch
+        {
+            public Mesh mesh;
+            public Material material;
+            public int submeshIndex, visibleBase, argsByteOffset, layer;
+            public uint renderingLayerMask;
+            public bool flipWinding, crossFade;
+        }
+
+        // Mirrors the command index used by the compute shader, including reserved range slack.
+        private struct IndirectCameraSlot
+        {
+            public int batchSlot;
+            public bool flipWinding, crossFade;
+        }
+        private IndirectCameraSlot[] _indirectCameraSlots;
+
+        private bool TryGetIndirectCameraBatch(int commandIndex, out IndirectCameraBatch batch)
+        {
+            batch = default;
+            if (!usesIndirectBackend || (uint)commandIndex >= (uint)_camCmdCount) return false;
+            int ri = _camCmdRangeIdx[commandIndex];
+            if ((uint)ri >= (uint)_camRangeCount) return false;
+            var range = _camRanges[ri];
+            if ((uint)(commandIndex - range.begin) >= (uint)range.count ||
+                range.shadowCastingMode == ShadowCastingMode.ShadowsOnly) return false;
+
+            var slot = _indirectCameraSlots[commandIndex];
+            var info = _batchSlots[slot.batchSlot];
+            if (!_batchSlotActive[slot.batchSlot] || !info.mesh || !info.material || !ProtoHasInstances(info.signatureIndex))
+                return false;
+
+            batch = new IndirectCameraBatch
+            {
+                mesh = info.mesh, material = info.material, submeshIndex = info.submeshIndex,
+                visibleBase = (int)_buckets[_camCmdToBucket[commandIndex]].bufferOffset,
+                argsByteOffset = commandIndex * k_indirectArgsStride,
+                layer = range.layer, renderingLayerMask = range.renderingLayerMask,
+                flipWinding = slot.flipWinding, crossFade = slot.crossFade
+            };
+            return true;
         }
 
         #endregion
@@ -324,7 +369,7 @@ namespace Fraxinus.GPUBatcher
 
         private void EnsureSharedBatchID()
         {
-            if (_sharedBatchIDValid || _matrixBuffer == null) return;
+            if (usesIndirectBackend || _sharedBatchIDValid || _matrixBuffer == null) return;
             var metadata = BuildBatchMetadata();
             using (s_markerAddBatch.Auto())
                 _sharedBatchID = _brg.AddBatch(metadata, _matrixBuffer.bufferHandle);
@@ -334,7 +379,7 @@ namespace Fraxinus.GPUBatcher
 
         private void EnsureSpeedTreeBatchIDs()
         {
-            if (_speedTreeSlotHWM == 0) return;
+            if (usesIndirectBackend || _speedTreeSlotHWM == 0) return;
             if (_speedTreeBatchIDs == null)
                 _speedTreeBatchIDs = new BatchID[_speedTreeSlotHWM];
             else if (_speedTreeBatchIDs.Length < _speedTreeSlotHWM)
@@ -375,7 +420,7 @@ namespace Fraxinus.GPUBatcher
             var slots = _protoBatchSlots[protoIndex];
             int lodCount = proto.lodCount;
 #if UNITY_EDITOR
-            ValidatePrototypeForBRG(protoIndex);
+            if (!usesIndirectBackend) ValidatePrototypeForBRG(protoIndex);
 #endif
             for (int lod = 0; lod < lodCount; lod++)
             {
@@ -383,7 +428,8 @@ namespace Fraxinus.GPUBatcher
                 Mesh lodMesh = proto.GetLODMeshRaw(lod);
                 if (lodMesh == null) continue;
                 Material[] lodMaterials = proto.GetLODMaterialsRaw(lod) ?? proto.materials;
-                bool newMesh = !_meshIdCache.TryGetValue(lodMesh, out var meshID);
+                BatchMeshID meshID = default;
+                bool newMesh = !usesIndirectBackend && !_meshIdCache.TryGetValue(lodMesh, out meshID);
                 if (newMesh)
                 {
                     using (s_markerRegMesh.Auto()) meshID = _brg.RegisterMesh(lodMesh);
@@ -396,19 +442,24 @@ namespace Fraxinus.GPUBatcher
                 {
                     Material mat = lodMaterials[sub];
                     if (mat == null) continue;
-                    _meshRefCount[meshID] = _meshRefCount.GetValueOrDefault(meshID) + 1;
-                    if (!_materialIdCache.TryGetValue(mat, out var materialID))
+                    BatchMaterialID materialID = default;
+                    if (!usesIndirectBackend)
                     {
-                        using (s_markerRegMat.Auto()) materialID = _brg.RegisterMaterial(mat);
-                        _materialIdCache[mat] = materialID;
-                        _materialIdReverse[materialID] = mat;
-                        _materialRefCount[materialID] = 0;
+                        _meshRefCount[meshID] = _meshRefCount.GetValueOrDefault(meshID) + 1;
+                        if (!_materialIdCache.TryGetValue(mat, out materialID))
+                        {
+                            using (s_markerRegMat.Auto()) materialID = _brg.RegisterMaterial(mat);
+                            _materialIdCache[mat] = materialID;
+                            _materialIdReverse[materialID] = mat;
+                            _materialRefCount[materialID] = 0;
+                        }
+                        _materialRefCount[materialID] = _materialRefCount.GetValueOrDefault(materialID) + 1;
                     }
-                    _materialRefCount[materialID] = _materialRefCount.GetValueOrDefault(materialID) + 1;
                     int slot = AllocBatchSlot();
                     _batchSlots[slot] = new BatchInfo
                     {
-                        batchID = GetBatchID(protoIndex), meshID = meshID, materialID = materialID,
+                        mesh = lodMesh, material = mat,
+                        batchID = usesIndirectBackend ? default : GetBatchID(protoIndex), meshID = meshID, materialID = materialID,
                         signatureIndex = protoIndex, lodLevel = lod, submeshIndex = sub
                     };
                     _batchSlotActive[slot] = true;
@@ -491,6 +542,12 @@ namespace Fraxinus.GPUBatcher
         // called from GPUBatcherPrefabPostprocessor after asset deletions
         internal bool HasDestroyedRegisteredAssets()
         {
+            if (usesIndirectBackend)
+            {
+                for (int i = 0; i < _batchSlotHWM; i++)
+                    if (_batchSlotActive[i] && (!_batchSlots[i].mesh || !_batchSlots[i].material)) return true;
+                return false;
+            }
             foreach (var mesh in _meshIdReverse.Values)
                 if (mesh == null) return true;
             foreach (var mat in _materialIdReverse.Values)
@@ -507,12 +564,12 @@ namespace Fraxinus.GPUBatcher
             foreach (int slot in slots)
             {
                 var info = _batchSlots[slot];
-                if (_meshRefCount.TryGetValue(info.meshID, out var mc))
+                if (!usesIndirectBackend && _meshRefCount.TryGetValue(info.meshID, out var mc))
                 {
                     if (--mc <= 0) { _brg.UnregisterMesh(info.meshID); if (_meshIdReverse.TryGetValue(info.meshID, out var mesh)) { _meshIdCache.Remove(mesh); _meshIdReverse.Remove(info.meshID); } _meshRefCount.Remove(info.meshID); }
                     else _meshRefCount[info.meshID] = mc;
                 }
-                if (_materialRefCount.TryGetValue(info.materialID, out var mtc))
+                if (!usesIndirectBackend && _materialRefCount.TryGetValue(info.materialID, out var mtc))
                 {
                     if (--mtc <= 0)
                     {
@@ -535,7 +592,7 @@ namespace Fraxinus.GPUBatcher
 
         private void RemoveAllBatchIds()
         {
-            if (_brg == null) return;
+            if (usesIndirectBackend || _brg == null) return;
             if (_sharedBatchIDValid) { _brg.RemoveBatch(_sharedBatchID); _sharedBatchIDValid = false; }
             if (_speedTreeBatchIDs != null)
                 for (int i = 0; i < _speedTreeBatchIDs.Length; i++)
@@ -570,6 +627,10 @@ namespace Fraxinus.GPUBatcher
         private bool ProtoMaterialized(int p)
             => _materializedProtos.Contains(p);
 
+        private bool HasShadowCommands(int protoIndex) => !usesIndirectBackend &&
+            (!_prototypeShadowMaskCache.IsCreated || protoIndex >= _prototypeShadowMaskCache.Length ||
+            _prototypeShadowMaskCache[protoIndex] != 0);
+
         // allocate bucket + visibility regions for one prototype
         private void IncAddPrototype(int protoIndex)
         {
@@ -584,8 +645,7 @@ namespace Fraxinus.GPUBatcher
             uint pctMask = !anyFade ? 0xFFFFFFFFu : (proto.fadeMode == LODFadeMode.SpeedTree ? proto.percentageFadeMask : 0u);
             _perProtoPercentageFadeMask[protoIndex] = pctMask;
 
-            bool hasShadow = !_prototypeShadowMaskCache.IsCreated || protoIndex >= _prototypeShadowMaskCache.Length
-                || _prototypeShadowMaskCache[protoIndex] != 0;
+            bool hasShadow = HasShadowCommands(protoIndex);
             int shadowCascades = _shadowSplitCapacity > 4
                 ? _shadowSplitCapacity : math.clamp(_prototypeMaxShadowCascade[protoIndex], 1, 4);
             int minShadowLOD = math.clamp(proto.minShadowLOD, 0, lodCount - 1);
@@ -665,8 +725,7 @@ namespace Fraxinus.GPUBatcher
 
             bool flipWinding = _cachedNegativeScaleMode == NegativeScaleMode.FlipWinding && _protoFlipCounts.IsCreated;
             bool hasFlip = flipWinding && protoIndex < _protoFlipCounts.Length && _protoFlipCounts[protoIndex] > 0;
-            bool hasShadow = !_prototypeShadowMaskCache.IsCreated || protoIndex >= _prototypeShadowMaskCache.Length
-                || _prototypeShadowMaskCache[protoIndex] != 0;
+            bool hasShadow = HasShadowCommands(protoIndex);
 
             // ensure bucket NativeArrays are large enough
             EnsureBucketCapacity(ref _buckets, _camBucketAlloc.highWaterMark);
@@ -740,31 +799,15 @@ namespace Fraxinus.GPUBatcher
                         int cmdIdx = AllocCameraCommand(rangeKey, proto, lod);
                         var batch = _batchSlots[batchSlot];
 
-                        BatchDrawCommandFlags flags = BatchDrawCommandFlags.LODCrossFadeValuePacked;
-                        if (fadeState == 1) flags |= BatchDrawCommandFlags.LODCrossFade;
-                        if (hasMotion) flags |= BatchDrawCommandFlags.HasMotion;
-                        if (isFlip) flags |= BatchDrawCommandFlags.FlipWinding;
-
-                        _cameraDrawCommandTemplate[cmdIdx] = new BatchDrawCommandIndirect
-                        {
-                            flags = flags,
-                            batchID = batch.batchID,
-                            materialID = batch.materialID,
-                            splitVisibilityMask = 0xff,
-                            meshID = batch.meshID,
-                            topology = MeshTopology.Triangles,
-#if ADRENO_DRIVER_WORKAROUND
-                            visibleOffset = s_indirectViaStartInstance ? 0u : bucketVisOffset,
-#else
-                            visibleOffset = bucketVisOffset,
-#endif
-                            indirectArgsBufferOffset = (uint)(cmdIdx * k_indirectArgsStride),
-                        };
                         WriteMeshArgsNative(_cameraIndirectArgsTemplate, cmdIdx, batch, proto);
-#if ADRENO_DRIVER_WORKAROUND
-                        if (s_indirectViaStartInstance)
-                            _cameraIndirectArgsTemplate[cmdIdx * 5 + 4] = bucketVisOffset;   // startInstance
-#endif
+                        if (usesIndirectBackend)
+                            _indirectCameraSlots[cmdIdx] = new IndirectCameraSlot
+                            {
+                                batchSlot = batchSlot, flipWinding = isFlip, crossFade = fadeState == 1
+                            };
+                        else
+                            WriteBRGCommand(_cameraDrawCommandTemplate, _cameraIndirectArgsTemplate, cmdIdx,
+                                batch, bucketVisOffset, 0xff, fadeState == 1, hasMotion, isFlip);
                         _camCmdToBucket[cmdIdx] = bucketIdx;
                         _camCmd2Proto[cmdIdx] = protoIndex;
 
@@ -822,27 +865,10 @@ namespace Fraxinus.GPUBatcher
                             int cmdIdx = AllocShadowCommand(rangeKey, proto, lod);
                             var batch = _batchSlots[batchSlot];
 
-                            BatchDrawCommandFlags flags = BatchDrawCommandFlags.LODCrossFadeValuePacked;
-                            if (fadeState == 1) flags |= BatchDrawCommandFlags.LODCrossFade;
-                            if (hasMotion) flags |= BatchDrawCommandFlags.HasMotion;
-                            if (isFlip) flags |= BatchDrawCommandFlags.FlipWinding;
-
-                            _shadowDrawCommandTemplate[cmdIdx] = new BatchDrawCommandIndirect
-                            {
-                                flags = flags, batchID = batch.batchID, materialID = batch.materialID,
-                                splitVisibilityMask = 0, meshID = batch.meshID, topology = MeshTopology.Triangles,
-#if ADRENO_DRIVER_WORKAROUND
-                                visibleOffset = s_indirectViaStartInstance ? 0u : bucketVisOffset,
-#else
-                                visibleOffset = bucketVisOffset,
-#endif
-                                indirectArgsBufferOffset = (uint)(cmdIdx * k_indirectArgsStride),
-                            };
                             WriteMeshArgsNative(_shadowIndirectArgsTemplate, cmdIdx, batch, proto);
-#if ADRENO_DRIVER_WORKAROUND
-                            if (s_indirectViaStartInstance)
-                                _shadowIndirectArgsTemplate[cmdIdx * 5 + 4] = bucketVisOffset;   // startInstance
-#endif
+                            if (!usesIndirectBackend)
+                                WriteBRGCommand(_shadowDrawCommandTemplate, _shadowIndirectArgsTemplate, cmdIdx,
+                                    batch, bucketVisOffset, 0, fadeState == 1, hasMotion, isFlip);
                             _shdCmdToBucket[cmdIdx] = bucketIdx;
                             _shdCmd2Proto[cmdIdx] = protoIndex;
 
@@ -859,20 +885,42 @@ namespace Fraxinus.GPUBatcher
             }
         }
 
+        private static void WriteBRGCommand(NativeArray<BatchDrawCommandIndirect> commands, NativeArray<uint> args,
+            int index, BatchInfo batch, uint visibleOffset, ushort splitMask, bool crossFade, bool hasMotion, bool flipWinding)
+        {
+            BatchDrawCommandFlags flags = BatchDrawCommandFlags.LODCrossFadeValuePacked;
+            if (crossFade) flags |= BatchDrawCommandFlags.LODCrossFade;
+            if (hasMotion) flags |= BatchDrawCommandFlags.HasMotion;
+            if (flipWinding) flags |= BatchDrawCommandFlags.FlipWinding;
+#if ADRENO_DRIVER_WORKAROUND
+            if (s_indirectViaStartInstance)
+            {
+                args[index * 5 + 4] = visibleOffset;
+                visibleOffset = 0;
+            }
+#endif
+            commands[index] = new BatchDrawCommandIndirect
+            {
+                flags = flags, batchID = batch.batchID, materialID = batch.materialID, meshID = batch.meshID,
+                topology = MeshTopology.Triangles, splitVisibilityMask = splitMask, visibleOffset = visibleOffset,
+                indirectArgsBufferOffset = (uint)(index * k_indirectArgsStride)
+            };
+        }
+
         private void IncRemovePrototypeCommands(int protoIndex)
         {
             _materializedProtos.Remove(protoIndex);
             if (_camProtoCommands != null && protoIndex < _camProtoCommands.Length && _camProtoCommands[protoIndex] != null)
             {
                 var cmds = _camProtoCommands[protoIndex];
-                if (_cameraDrawCommandTemplate.IsCreated && cmds.Count > 0)
+                if (_cameraIndirectArgsTemplate.IsCreated && cmds.Count > 0)
                     for (int i = cmds.Count - 1; i >= 0; i--) SwapBackCameraCommand(cmds[i]);
                 cmds.Clear();
             }
             if (_shdProtoCommands != null && protoIndex < _shdProtoCommands.Length && _shdProtoCommands[protoIndex] != null)
             {
                 var cmds = _shdProtoCommands[protoIndex];
-                if (_shadowDrawCommandTemplate.IsCreated && cmds.Count > 0)
+                if (_shadowIndirectArgsTemplate.IsCreated && cmds.Count > 0)
                     for (int i = cmds.Count - 1; i >= 0; i--) SwapBackShadowCommand(cmds[i]);
                 cmds.Clear();
             }
@@ -1031,7 +1079,7 @@ namespace Fraxinus.GPUBatcher
 #if ADRENO_DRIVER_WORKAROUND
             // startInstance lives in the args buffer (re-seeded from the template on generation change),
             // not the per-frame command template - bump so the moved bucket offsets reach the GPU
-            if (s_indirectViaStartInstance) _bufferPoolGeneration++;
+            if (!usesIndirectBackend && s_indirectViaStartInstance) _bufferPoolGeneration++;
 #endif
             _rangesDirty = true;
             return true;
@@ -1046,18 +1094,13 @@ namespace Fraxinus.GPUBatcher
 
             if (cmdIdx != last)
             {
-                var tmpT = _cameraDrawCommandTemplate[cmdIdx];
-                _cameraDrawCommandTemplate[cmdIdx] = _cameraDrawCommandTemplate[last];
-                _cameraDrawCommandTemplate[last] = tmpT;
+                if (usesIndirectBackend) _indirectCameraSlots[cmdIdx] = _indirectCameraSlots[last];
+                else MoveBRGCommand(_cameraDrawCommandTemplate, last, cmdIdx);
                 SwapArgsNative(_cameraIndirectArgsTemplate, cmdIdx, last);
                 (_camCmdToBucket[cmdIdx], _camCmdToBucket[last]) = (_camCmdToBucket[last], _camCmdToBucket[cmdIdx]);
                 (_camCmd2Proto[cmdIdx], _camCmd2Proto[last]) = (_camCmd2Proto[last], _camCmd2Proto[cmdIdx]);
                 (_camCmdRangeIdx[cmdIdx], _camCmdRangeIdx[last]) = (_camCmdRangeIdx[last], _camCmdRangeIdx[cmdIdx]);
                 (_camCmdIndexInProtoList[cmdIdx], _camCmdIndexInProtoList[last]) = (_camCmdIndexInProtoList[last], _camCmdIndexInProtoList[cmdIdx]);
-                // fix indirectArgsBufferOffset for moved command
-                var tmpl = _cameraDrawCommandTemplate[cmdIdx];
-                tmpl.indirectArgsBufferOffset = (uint)(cmdIdx * k_indirectArgsStride);
-                _cameraDrawCommandTemplate[cmdIdx] = tmpl;
                 // update swapped command's reverse lookup
                 int swappedProto = _camCmd2Proto[cmdIdx];
                 if (_camProtoCommands != null && swappedProto < _camProtoCommands.Length && _camProtoCommands[swappedProto] != null)
@@ -1067,7 +1110,7 @@ namespace Fraxinus.GPUBatcher
                     list[j] = cmdIdx;
                 }
             }
-            _cameraDrawCommandTemplate[last] = default;
+            if (!usesIndirectBackend) _cameraDrawCommandTemplate[last] = default;
             _camCmdRangeIdx[last] = -1;
             range.count--;
         }
@@ -1081,9 +1124,7 @@ namespace Fraxinus.GPUBatcher
 
             if (cmdIdx != last)
             {
-                var tmpT = _shadowDrawCommandTemplate[cmdIdx];
-                _shadowDrawCommandTemplate[cmdIdx] = _shadowDrawCommandTemplate[last];
-                _shadowDrawCommandTemplate[last] = tmpT;
+                if (!usesIndirectBackend) MoveBRGCommand(_shadowDrawCommandTemplate, last, cmdIdx);
                 SwapArgsNative(_shadowIndirectArgsTemplate, cmdIdx, last);
                 var tmpF = _shadowCommandFilterInfo[cmdIdx];
                 _shadowCommandFilterInfo[cmdIdx] = _shadowCommandFilterInfo[last];
@@ -1092,9 +1133,6 @@ namespace Fraxinus.GPUBatcher
                 (_shdCmd2Proto[cmdIdx], _shdCmd2Proto[last]) = (_shdCmd2Proto[last], _shdCmd2Proto[cmdIdx]);
                 (_shdCmdRangeIdx[cmdIdx], _shdCmdRangeIdx[last]) = (_shdCmdRangeIdx[last], _shdCmdRangeIdx[cmdIdx]);
                 (_shdCmdIndexInProtoList[cmdIdx], _shdCmdIndexInProtoList[last]) = (_shdCmdIndexInProtoList[last], _shdCmdIndexInProtoList[cmdIdx]);
-                var tmpl = _shadowDrawCommandTemplate[cmdIdx];
-                tmpl.indirectArgsBufferOffset = (uint)(cmdIdx * k_indirectArgsStride);
-                _shadowDrawCommandTemplate[cmdIdx] = tmpl;
                 int swappedProto = _shdCmd2Proto[cmdIdx];
                 if (_shdProtoCommands != null && swappedProto < _shdProtoCommands.Length && _shdProtoCommands[swappedProto] != null)
                 {
@@ -1103,10 +1141,17 @@ namespace Fraxinus.GPUBatcher
                     list[j] = cmdIdx;
                 }
             }
-            _shadowDrawCommandTemplate[last] = default;
+            if (!usesIndirectBackend) _shadowDrawCommandTemplate[last] = default;
             _shadowCommandFilterInfo[last] = default;
             _shdCmdRangeIdx[last] = -1;
             range.count--;
+        }
+
+        private static void MoveBRGCommand(NativeArray<BatchDrawCommandIndirect> commands, int from, int to)
+        {
+            var command = commands[from];
+            command.indirectArgsBufferOffset = (uint)(to * k_indirectArgsStride);
+            commands[to] = command;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1230,9 +1275,16 @@ namespace Fraxinus.GPUBatcher
             int shiftCount = totalUsed - rangeEnd;
             if (shiftCount > 0)
             {
-                int tmplStride = UnsafeUtility.SizeOf<BatchDrawCommandIndirect>();
-                UnsafeUtility.MemMove((byte*)templates.GetUnsafePtr() + (rangeEnd + growth) * tmplStride,
-                    (byte*)templates.GetUnsafePtr() + rangeEnd * tmplStride, shiftCount * tmplStride);
+                if (templates.IsCreated)
+                {
+                    int tmplStride = UnsafeUtility.SizeOf<BatchDrawCommandIndirect>();
+                    UnsafeUtility.MemMove((byte*)templates.GetUnsafePtr() + (rangeEnd + growth) * tmplStride,
+                        (byte*)templates.GetUnsafePtr() + rangeEnd * tmplStride, shiftCount * tmplStride);
+                    for (int i = rangeEnd + growth; i < rangeEnd + growth + shiftCount; i++)
+                        MoveBRGCommand(templates, i, i);
+                }
+                else if (isCamera)
+                    Array.Copy(_indirectCameraSlots, rangeEnd, _indirectCameraSlots, rangeEnd + growth, shiftCount);
                 UnsafeUtility.MemMove((byte*)args.GetUnsafePtr() + (rangeEnd + growth) * k_indirectArgsStride,
                     (byte*)args.GetUnsafePtr() + rangeEnd * k_indirectArgsStride, shiftCount * k_indirectArgsStride);
 
@@ -1248,14 +1300,6 @@ namespace Fraxinus.GPUBatcher
                 Array.Copy(cmd2Proto, rangeEnd, cmd2Proto, rangeEnd + growth, shiftCount);
                 Array.Copy(cmdRangeIdx, rangeEnd, cmdRangeIdx, rangeEnd + growth, shiftCount);
                 Array.Copy(cmdIndexInProtoList, rangeEnd, cmdIndexInProtoList, rangeEnd + growth, shiftCount);
-
-                // fix indirectArgsBufferOffset for shifted commands
-                for (int i = rangeEnd + growth; i < rangeEnd + growth + shiftCount; i++)
-                {
-                    var t = templates[i];
-                    t.indirectArgsBufferOffset = (uint)(i * k_indirectArgsStride);
-                    templates[i] = t;
-                }
 
                 // update range begins
                 for (int i = 0; i < rangeCount; i++)
@@ -1273,6 +1317,8 @@ namespace Fraxinus.GPUBatcher
 
             range.capacity += growth;
             cmdCount = totalUsed + growth;
+            // Managed arrays may retain entries from the range that moved. The new slots are slack.
+            for (int i = rangeEnd; i < rangeEnd + growth; i++) cmdRangeIdx[i] = -1;
         }
 
         // lightweight flush: rebuild range templates + upload argsToBucket GPU buffers.
@@ -1292,8 +1338,11 @@ namespace Fraxinus.GPUBatcher
             _drawCommandCount = _camCmdCount;
             _shadowDrawCommandCount = _shdCmdCount;
 
-            BuildRangeTemplate(_camRanges, _camRangeCount, ref _cameraDrawRangeTemplate, ref _cameraDrawRangeCount, true);
-            BuildRangeTemplate(_shdRanges, _shdRangeCount, ref _shadowDrawRangeTemplate, ref _shadowDrawRangeCount, false);
+            if (!usesIndirectBackend)
+            {
+                BuildRangeTemplate(_camRanges, _camRangeCount, ref _cameraDrawRangeTemplate, ref _cameraDrawRangeCount, true);
+                BuildRangeTemplate(_shdRanges, _shdRangeCount, ref _shadowDrawRangeTemplate, ref _shadowDrawRangeCount, false);
+            }
 
             UploadArgsToBucket(ref _argsToBucketBuffer, _camCmdToBucket, _camCmdCount, "FraxinusGPUBatcher_ArgsToBucket");
             UploadArgsToBucket(ref _shadowArgsToBucketBuffer, _shdCmdToBucket, _shdCmdCount, "FraxinusGPUBatcher_ShadowArgsToBucket");
@@ -1424,29 +1473,37 @@ namespace Fraxinus.GPUBatcher
 
         private void EnsureCameraNativeCapacity(int needed)
         {
-            if (_cameraDrawCommandTemplate.IsCreated && _cameraDrawCommandTemplate.Length >= needed) return;
-            int newLen = math.max(needed, _cameraDrawCommandTemplate.IsCreated ? _cameraDrawCommandTemplate.Length * 2 : 64);
-            ResizeNative(ref _cameraDrawCommandTemplate, newLen);
+            int oldLen = _cameraIndirectArgsTemplate.IsCreated ? _cameraIndirectArgsTemplate.Length / 5 : 0;
+            if (oldLen >= needed) return;
+            int newLen = math.max(needed, math.max(64, oldLen * 2));
+            if (!usesIndirectBackend) ResizeNative(ref _cameraDrawCommandTemplate, newLen);
             ResizeNative(ref _cameraIndirectArgsTemplate, newLen * 5);
         }
 
         private void EnsureShadowNativeCapacity(int needed)
         {
-            if (_shadowDrawCommandTemplate.IsCreated && _shadowDrawCommandTemplate.Length >= needed) return;
-            int newLen = math.max(needed, _shadowDrawCommandTemplate.IsCreated ? _shadowDrawCommandTemplate.Length * 2 : 64);
-            ResizeNative(ref _shadowDrawCommandTemplate, newLen);
+            int oldLen = _shadowIndirectArgsTemplate.IsCreated ? _shadowIndirectArgsTemplate.Length / 5 : 0;
+            if (oldLen >= needed) return;
+            int newLen = math.max(needed, math.max(64, oldLen * 2));
+            if (!usesIndirectBackend) ResizeNative(ref _shadowDrawCommandTemplate, newLen);
             ResizeNative(ref _shadowIndirectArgsTemplate, newLen * 5);
             ResizeNative(ref _shadowCommandFilterInfo, newLen);
         }
 
         private void EnsureCameraManagedCapacity(int needed)
         {
-            if (_camCmdToBucket != null && _camCmdToBucket.Length >= needed) return;
+            if (_camCmdToBucket != null && _camCmdToBucket.Length >= needed)
+            {
+                if (usesIndirectBackend && (_indirectCameraSlots == null || _indirectCameraSlots.Length < needed))
+                    Array.Resize(ref _indirectCameraSlots, _camCmdToBucket.Length);
+                return;
+            }
             int newLen = math.max(needed, (_camCmdToBucket?.Length ?? 64) * 2);
             Array.Resize(ref _camCmdToBucket, newLen);
             Array.Resize(ref _camCmd2Proto, newLen);
             Array.Resize(ref _camCmdRangeIdx, newLen);
             Array.Resize(ref _camCmdIndexInProtoList, newLen);
+            if (usesIndirectBackend) Array.Resize(ref _indirectCameraSlots, newLen);
         }
 
         private void EnsureShadowManagedCapacity(int needed)
@@ -1621,7 +1678,7 @@ namespace Fraxinus.GPUBatcher
 
         private void RebindBatchBufferHandle()
         {
-            if (_matrixBuffer == null) return;
+            if (usesIndirectBackend || _matrixBuffer == null) return;
             EnsureSharedBatchID();
             EnsureSpeedTreeBatchIDs();
             for (int i = 0; i < _batchSlotHWM; i++)

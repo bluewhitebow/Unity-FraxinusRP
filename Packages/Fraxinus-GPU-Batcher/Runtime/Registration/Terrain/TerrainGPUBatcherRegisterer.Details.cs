@@ -606,6 +606,11 @@ namespace Fraxinus.GPUBatcher
             uint frame = GPUBatcherSystem.renderCycleCounter;
             if (s_budgetResetFrame == frame) return;
             s_budgetResetFrame = frame;
+            ResetStreamingBudget();
+        }
+
+        private static void ResetStreamingBudget()
+        {
             var config = GPUBatcherConfig.instance;
             s_extractBudget = config.terrainMaxUploadsPerFrame;
             s_unloadBudget = config.terrainMaxUnloadsPerFrame;
@@ -617,12 +622,12 @@ namespace Fraxinus.GPUBatcher
             }
         }
 
-        private void ProcessPatchQueues()
+        private void ProcessPatchQueues(bool resetFrameBudget = true)
         {
 #if DEBUG
             s_markerProcessQueues.Begin();
 #endif
-            ResetBudgetIfNewFrame();
+            if (resetFrameBudget) ResetBudgetIfNewFrame();
 
             int extracted = 0;
             int queued = 0;

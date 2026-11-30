@@ -7,7 +7,13 @@ using UnityEngine.Serialization;
 
 namespace Fraxinus.GPUBatcher
 {
-    /// <summary>singleton config for BRG instanced renderer.</summary>
+    public enum GPUBatcherBackendKind
+    {
+        BRG = 0,
+        Indirect = 1
+    }
+
+    /// <summary>Project settings shared by the GPU Batcher drawing backends.</summary>
     public class GPUBatcherConfig : ScriptableObject
     {
         private static GPUBatcherConfig s_instance;
@@ -28,6 +34,16 @@ namespace Fraxinus.GPUBatcher
         public static string packagePath => k_packagePath;
         private const string k_projectAssetPath = k_defaultAssetPath;
         public static string projectAssetPath => k_projectAssetPath;
+
+        // Player builds can deserialize preloaded settings before their asset dependencies.
+        // Keep explicit overrides and resolve any missing kernels from the package's Resources.
+        internal void ResolvePlayerComputeShaders()
+        {
+            const string folder = "FraxinusGPUBatcher/";
+            if (!cullingShader) cullingShader = Resources.Load<ComputeShader>(folder + "GPUBatcher_Culling");
+            if (!uploadShader) uploadShader = Resources.Load<ComputeShader>(folder + "GPUBatcher_Upload");
+            if (!occlusionShader) occlusionShader = Resources.Load<ComputeShader>(folder + "GPUBatcher_HZBGeneration");
+        }
 
         public static GPUBatcherConfig instance
         {
@@ -380,25 +396,23 @@ namespace Fraxinus.GPUBatcher
             _prevDefaultSmallMeshFadeMode = defaultSmallMeshFadeMode;
             _prevDefaultSmallMeshFadeWidth = defaultSmallMeshFadeWidth;
 
-            // reinitialize when buffer layout changes
-            if (_prevValuesCached && !_reinitScheduled &&
+            bool layoutChanged = _prevValuesCached &&
                 (_prevSupportLegacyLightProbes != supportLegacyLightProbes ||
                  _prevEnablePerInstanceColor != enablePerInstanceColor ||
                  _prevEnableSpeedTreeWind != enableSpeedTreeWind ||
                  _prevCombineMultiMeshLODs != combineMultiMeshLODs ||
                  _prevMaxPoolRefsPerChunk != maxPoolRefsPerChunk ||
-                 _prevNegativeScaleMode != negativeScaleMode))
+                 _prevNegativeScaleMode != negativeScaleMode);
+            if (layoutChanged && !_reinitScheduled && GPUBatcherRenderer.hasInstance)
             {
-                if (GPUBatcherRenderer.hasInstance)
+                _reinitScheduled = true;
+                UnityEditor.EditorApplication.delayCall += () =>
                 {
-                    _reinitScheduled = true;
-                    UnityEditor.EditorApplication.delayCall += () =>
-                    {
-                        _reinitScheduled = false;
-                        if (GPUBatcherRenderer.hasInstance)
-                            GPUBatcherRenderer.instance.Reinitialize();
-                    };
-                }
+                    _reinitScheduled = false;
+                    if (this != s_instance || !GPUBatcherRenderer.hasInstance) return;
+                    GPUBatcherRenderer.instance?.Reinitialize();
+                    UnityEditor.EditorApplication.QueuePlayerLoopUpdate();
+                };
             }
             // GPU occlusion toggle: bump buffer pool generation + clean up HZB state
             if (_prevValuesCached && !_occlusionToggleScheduled && _prevUseGPUOcclusionCulling != _useGPUOcclusionCulling)
@@ -457,6 +471,10 @@ namespace Fraxinus.GPUBatcher
             _prevValuesCached = true;
 #endif
         }
+
+        [Header("Drawing backend")]
+        [Tooltip("Select BRG or RenderGraph indirect drawing. Changing the active project config in the editor rebuilds the renderer and its registrations.")]
+        public GPUBatcherBackendKind backend = GPUBatcherBackendKind.BRG;
 
         [Header("Compute Shaders")]
         [Tooltip("Compute shader for hierarchical GPU culling, LOD selection, and shadow cascade filtering.")]

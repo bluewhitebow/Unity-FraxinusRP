@@ -46,6 +46,34 @@ namespace Fraxinus.GPUBatcher
             => editorOnPrototypeDirty?.Invoke(prefab);
 
         // per-camera rendered tri/vert counts via GPU readback
+#if UNITY_EDITOR
+        internal int lastGameIndirectDraws { get; private set; }
+        internal int lastSceneIndirectDraws { get; private set; }
+        internal enum EditorHZBCull { Frustum, History, Retest }
+
+        internal string GetLastHZBCull(Camera camera)
+        {
+            if (!_config.useGPUOcclusionCulling) return "Off";
+            if (!camera || !_cameraHZBStates.TryGetValue(GPUBatcherHelpers.GetViewID(camera), out var state))
+                return "No active HZB view";
+            return state.lastCull switch
+            {
+                EditorHZBCull.History => "Previous opaque depth",
+                EditorHZBCull.Retest => "Current depth prepass",
+                _ => "Frustum only"
+            };
+        }
+
+        // Set by the executing raster pass, rather than by the configuration or graph recorder.
+        internal void RecordEditorIndirectSubmission(Camera camera, int count, string path)
+        {
+            if (!camera || count <= 0) return;
+            if (lastGameIndirectDraws == 0 && lastSceneIndirectDraws == 0)
+                Debug.Log($"Fraxinus GPU Batcher: {camera.cameraType} camera '{camera.name}' submitted {count} indirect draws in the {path} pass.");
+            if (camera.cameraType == CameraType.Game) lastGameIndirectDraws = count;
+            if (camera.cameraType == CameraType.SceneView) lastSceneIndirectDraws = count;
+        }
+#endif
         private bool _computeRenderedTriangles;
         public bool computeRenderedTriangles
         {
@@ -122,7 +150,9 @@ namespace Fraxinus.GPUBatcher
                     {
                         long instanceCount = data[j * 5 + 1];
                         tris += (long)data[j * 5 + 0] * instanceCount / 3;
-                        verts += (long)GetVertexCountForCommand(templates, j) * instanceCount;
+                        int vertexCount = usesIndirectBackend && !isShadow && TryGetIndirectCameraBatch(j, out var batch)
+                            ? batch.mesh.vertexCount : GetVertexCountForCommand(templates, j);
+                        verts += (long)vertexCount * instanceCount;
                         instances += instanceCount;
 
                         if (perCascade != null && _shadowCommandFilterInfo.IsCreated && j < _shadowCommandFilterInfo.Length)

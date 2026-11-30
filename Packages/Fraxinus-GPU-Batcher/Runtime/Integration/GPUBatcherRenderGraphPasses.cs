@@ -16,7 +16,6 @@ namespace Fraxinus.GPUBatcher
             public GPUBatcherRenderer brg;
             public int cameraId;
             public TextureHandle hzbAtlas;
-            public bool bindHZBAtlas;
         }
 
         private class HZBBuildPassData
@@ -76,21 +75,24 @@ namespace Fraxinus.GPUBatcher
         }
 
         private static void UseCullingBuffers(IUnsafeRenderGraphBuilder builder, RenderGraph renderGraph,
-            GPUBatcherRenderer.CullingBufferSet viewSet)
+            GPUBatcherRenderer.CullingBufferSet viewSet, BufferHandle args = default, BufferHandle visibility = default)
         {
             builder.UseBuffer(renderGraph.ImportBuffer(viewSet.drawBucketBuffer), AccessFlags.ReadWrite);
-            builder.UseBuffer(renderGraph.ImportBuffer(viewSet.visibilityBuffer), AccessFlags.ReadWrite);
-            builder.UseBuffer(renderGraph.ImportBuffer(viewSet.indirectArgsBuffer), AccessFlags.ReadWrite);
+            builder.UseBuffer(visibility.IsValid() ? visibility : renderGraph.ImportBuffer(viewSet.visibilityBuffer), AccessFlags.ReadWrite);
+            builder.UseBuffer(args.IsValid() ? args : renderGraph.ImportBuffer(viewSet.indirectArgsBuffer), AccessFlags.ReadWrite);
             builder.UseBuffer(renderGraph.ImportBuffer(viewSet.visibleChunksBuffer), AccessFlags.ReadWrite);
             builder.UseBuffer(renderGraph.ImportBuffer(viewSet.visibleChunkCountBuffer), AccessFlags.ReadWrite);
         }
 
         private static TextureHandle ImportHZBAtlas(IUnsafeRenderGraphBuilder builder, RenderGraph renderGraph,
-            GPUBatcherRenderer brg, int cameraId, AccessFlags access)
+            GPUBatcherRenderer brg, int cameraId, AccessFlags access, TextureHandle handle)
         {
-            var hzbRTH = brg.GetCameraHZBRTHandle(cameraId);
-            if (hzbRTH == null) return default;
-            var handle = renderGraph.ImportTexture(hzbRTH);
+            if (!handle.IsValid())
+            {
+                var hzbRTH = brg.GetCameraHZBRTHandle(cameraId);
+                if (hzbRTH == null) return default;
+                handle = renderGraph.ImportTexture(hzbRTH);
+            }
             builder.UseTexture(handle, access);
             return handle;
         }
@@ -105,7 +107,8 @@ namespace Fraxinus.GPUBatcher
 
         /// <summary>Deferred culling pass. bindHZBAtlas imports last frame's HZB atlas and binds it via the graph (pass 0).</summary>
         public static void RecordDeferredCullingPass(RenderGraph renderGraph, GPUBatcherRenderer brg,
-            string passName, int cameraId, bool bindHZBAtlas)
+            string passName, int cameraId, bool bindHZBAtlas, BufferHandle args = default,
+            BufferHandle visibility = default, TextureHandle atlas = default)
         {
             var viewSet = brg.GetPendingCullingBufferSet(cameraId);
             if (viewSet == null) return;
@@ -115,25 +118,26 @@ namespace Fraxinus.GPUBatcher
                 builder.AllowGlobalStateModification(true);
                 builder.AllowPassCulling(false);
                 for (int split = 0; split < brg.GetPendingCullingSplitCount(cameraId); ++split)
-                    UseCullingBuffers(builder, renderGraph, brg.GetPendingCullingBufferSet(cameraId, split));
+                    UseCullingBuffers(builder, renderGraph, brg.GetPendingCullingBufferSet(cameraId, split),
+                        split == 0 ? args : default, split == 0 ? visibility : default);
                 // pass data is pooled, always assign
                 data.brg = brg;
                 data.cameraId = cameraId;
-                data.bindHZBAtlas = bindHZBAtlas;
-                data.hzbAtlas = bindHZBAtlas ? ImportHZBAtlas(builder, renderGraph, brg, cameraId, AccessFlags.Read) : default;
+                data.hzbAtlas = bindHZBAtlas ? ImportHZBAtlas(builder, renderGraph, brg, cameraId, AccessFlags.Read, atlas) : default;
 
                 builder.SetRenderFunc(static (CullPassData passData, UnsafeGraphContext ctx) =>
                 {
                     if (passData.hzbAtlas.IsValid())
                         BindHZBAtlasOnCullKernels(ctx, passData.brg, passData.hzbAtlas);
                     passData.brg.ExecuteGraphCulling(CommandBufferHelpers.GetNativeCommandBuffer(ctx.cmd),
-                        passData.cameraId, skipHZBTextureBinding: passData.bindHZBAtlas);
+                        passData.cameraId, skipHZBTextureBinding: passData.hzbAtlas.IsValid());
                 });
             }
         }
 
         /// <summary>Phase 1: re-cull against the current frame's HZB atlas.</summary>
-        public static void RecordHZBCullPass(RenderGraph renderGraph, GPUBatcherRenderer brg, string passName, int cameraId)
+        public static void RecordHZBCullPass(RenderGraph renderGraph, GPUBatcherRenderer brg, string passName, int cameraId,
+            BufferHandle args = default, BufferHandle visibility = default, TextureHandle atlas = default)
         {
             var viewSet = brg.GetPendingCullingBufferSet(cameraId);
             if (viewSet == null) return;
@@ -142,10 +146,10 @@ namespace Fraxinus.GPUBatcher
             {
                 builder.AllowGlobalStateModification(true);
                 builder.AllowPassCulling(false);
-                UseCullingBuffers(builder, renderGraph, viewSet);
+                UseCullingBuffers(builder, renderGraph, viewSet, args, visibility);
                 data.brg = brg;
                 data.cameraId = cameraId;
-                data.hzbAtlas = ImportHZBAtlas(builder, renderGraph, brg, cameraId, AccessFlags.Read);
+                data.hzbAtlas = ImportHZBAtlas(builder, renderGraph, brg, cameraId, AccessFlags.Read, atlas);
 
                 builder.SetRenderFunc(static (CullPassData passData, UnsafeGraphContext ctx) =>
                 {
@@ -160,8 +164,9 @@ namespace Fraxinus.GPUBatcher
         /// <summary>HZB build for the active viewport; the kernel queries the bound source texture's actual size.</summary>
         public static void RecordHZBBuildPass(RenderGraph renderGraph, GPUBatcherRenderer brg, string passName, int cameraId,
             TextureHandle depth, int depthWidth, int depthHeight,
-            bool sourceTextureArray = false)
+            bool sourceTextureArray = false, TextureHandle atlas = default)
         {
+            if (!depth.IsValid() || brg.GetCameraHZBRTHandle(cameraId) == null) return;
             using (var builder = renderGraph.AddUnsafePass<HZBBuildPassData>(passName, out var data))
             {
                 builder.AllowGlobalStateModification(true);
@@ -173,7 +178,7 @@ namespace Fraxinus.GPUBatcher
                 if (depth.IsValid())
                     builder.UseTexture(depth, AccessFlags.Read);
 
-                data.hzbOutput = ImportHZBAtlas(builder, renderGraph, brg, cameraId, AccessFlags.ReadWrite);
+                data.hzbOutput = ImportHZBAtlas(builder, renderGraph, brg, cameraId, AccessFlags.ReadWrite, atlas);
                 data.depthWidth = depthWidth;
                 data.depthHeight = depthHeight;
                 data.sourceTextureArray = sourceTextureArray;

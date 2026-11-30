@@ -24,6 +24,10 @@ namespace Fraxinus.GPUBatcher
         [SerializeField, HideInInspector] GPUBatcherGameObjectGroup _group;
         InstanceLink _instanceLink = InstanceLink.invalid;
         [SerializeField, HideInInspector] int _globalProtoIndex = -1;
+        // Unity may copy forceRenderingOff when Instantiate copies a live source.
+        // Preserve which component owns that flag so a runtime clone draws normally.
+        [SerializeField, HideInInspector] bool _indirectOwnsRenderer;
+        internal bool indirectOwnsRenderer { set => _indirectOwnsRenderer = value; }
 
         public GPUBatcherGameObjectGroup group
         {
@@ -56,7 +60,15 @@ namespace Fraxinus.GPUBatcher
 
         void OnEnable()
         {
+            if (_indirectOwnsRenderer && !s_instanceMap.ContainsKey(InstanceMapKey))
+            {
+                if (TryGetComponent<MeshRenderer>(out var mr)) mr.forceRenderingOff = false;
+                _indirectOwnsRenderer = false;
+                _instanceLink = InstanceLink.invalid;
+            }
             if (!GPUBatcherRenderer.canSubmitDraws) return;
+            if (GPUBatcherRenderer.selectedBackend == GPUBatcherBackendKind.Indirect &&
+                (!Application.isPlaying || _group == null || !_group.allowIndirectRendering)) return;
             bool isClone = false;
 
             // detect clones from Instantiate (runtime - _instanceLink is memory-copied)

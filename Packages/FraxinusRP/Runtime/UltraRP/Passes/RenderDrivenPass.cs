@@ -127,14 +127,16 @@ namespace FraxinusEngine.Rendering.Ultra
                         TextureHandle renderingLayersTexture = resourceData.renderingLayersTexture;
                         TextureHandle normalsTexture = resourceData.cameraNormalsTexture;
                         depthNormalPrepass.layerMask = renderingData.opaqueLayerMask;
-                        depthNormalPrepass.Render(renderGraph, frameData, normalsTexture, depthTarget, renderingLayersTexture, batchLayerMask, setGlobalDepth, setGlobalTextures);
+                        depthNormalPrepass.Render(renderGraph, frameData, normalsTexture, depthTarget, renderingLayersTexture, batchLayerMask,
+                            setGlobalDepth, setGlobalTextures, passIndex == 0 && !allowPartialDepthNormals ? this : null);
                     }
                     else
                     {
                         DepthOnlyPass depthOnlyPass = renderer.GetModule<DepthOnlyPass>();
 
                         depthOnlyPass.layerMask = renderingData.opaqueLayerMask;
-                        depthOnlyPass.Render(renderGraph, frameData, ref depthTarget, batchLayerMask, setGlobalDepth);
+                        depthOnlyPass.Render(renderGraph, frameData, ref depthTarget, batchLayerMask, setGlobalDepth,
+                            passIndex == 0 ? this : null);
 
                         if (renderer.renderinglayerSetting.requiresRenderingLayer)
                             renderer.SetRenderingLayersGlobalTextures(renderGraph);

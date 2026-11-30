@@ -18,10 +18,6 @@ namespace FraxinusEngine.Rendering.Ultra
         ComputeShader _computeGgxIblSampleDataCS;
         int _computeGgxIblSampleDataKernel = -1;
 
-        ComputeShader _buildProbabilityTablesCS;
-        int _conditionalDensitiesKernel = -1;
-        int _marginalRowDensitiesKernel = -1;
-
         //// Planar reflection filtering
         //ComputeShader _planarReflectionFilteringCS;
         //int _planarReflectionDepthConversionKernel = -1;
@@ -57,17 +53,23 @@ namespace FraxinusEngine.Rendering.Ultra
 
         public override void Initialize(UltraRenderPipelineRuntimeShaders runtimeShaders)
         {
+            // The GGX compute kernels have no OpenGL variants. The ordinary skybox
+            // and baked reflection probes can be rendered without this filter.
+            var device = SystemInfo.graphicsDeviceType;
+            if (device == GraphicsDeviceType.OpenGLES3 || device == GraphicsDeviceType.OpenGLCore ||
+                !SystemInfo.supportsComputeShaders ||
+                !SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, FormatUsage.LoadStore))
+                return;
+
             if (!_computeGgxIblSampleDataCS)
             {
-                _computeGgxIblSampleDataCS = runtimeShaders.computeGgxIblSampleDataCS;
-                _computeGgxIblSampleDataKernel = _computeGgxIblSampleDataCS.FindKernel("ComputeGgxIblSampleData");
-            }
-
-            if (!_buildProbabilityTablesCS)
-            {
-                _buildProbabilityTablesCS = runtimeShaders.buildProbabilityTablesCS;
-                _conditionalDensitiesKernel = _buildProbabilityTablesCS.FindKernel("ComputeConditionalDensities");
-                _marginalRowDensitiesKernel = _buildProbabilityTablesCS.FindKernel("ComputeMarginalRowDensities");
+                var shader = runtimeShaders.computeGgxIblSampleDataCS;
+                if (!shader || !shader.HasKernel("ComputeGgxIblSampleData") ||
+                    !runtimeShaders.ggxConvolvePS || !runtimeShaders.ggxConvolvePS.isSupported) return;
+                int kernel = shader.FindKernel("ComputeGgxIblSampleData");
+                if (kernel < 0 || !shader.IsSupported(kernel)) return;
+                _computeGgxIblSampleDataCS = shader;
+                _computeGgxIblSampleDataKernel = kernel;
             }
 
             if (!_convolveMaterial)
@@ -148,6 +150,8 @@ namespace FraxinusEngine.Rendering.Ultra
         {
             CoreUtils.Destroy(_convolveMaterial);
             CoreUtils.Destroy(_ggxIblSampleData);
+            _computeGgxIblSampleDataCS = null;
+            _computeGgxIblSampleDataKernel = -1;
         }
 
         void FilterCubemapCommon(CommandBuffer cmd,
@@ -201,33 +205,18 @@ namespace FraxinusEngine.Rendering.Ultra
             }
         }
 
-        // Filters MIP map levels (other than 0) with GGX using multiple importance sampling.
-        //override public void FilterCubemapMIS(CommandBuffer cmd,
-        //    Texture source, RenderTexture target,
-        //    RenderTexture conditionalCdf, RenderTexture marginalRowCdf)
-        //{
-        //    // Bind the input cubemap.
-        //    _buildProbabilityTablesCS.SetTexture(_conditionalDensitiesKernel, "envMap", source);
-
-        //    // Bind the outputs.
-        //    _buildProbabilityTablesCS.SetTexture(_conditionalDensitiesKernel, "conditionalDensities", conditionalCdf);
-        //    _buildProbabilityTablesCS.SetTexture(_conditionalDensitiesKernel, "marginalRowDensities", marginalRowCdf);
-        //    _buildProbabilityTablesCS.SetTexture(_marginalRowDensitiesKernel, "marginalRowDensities", marginalRowCdf);
-
-        //    int numRows = conditionalCdf.height;
-
-        //    cmd.DispatchCompute(_buildProbabilityTablesCS, _conditionalDensitiesKernel, numRows, 1, 1);
-        //    cmd.DispatchCompute(_buildProbabilityTablesCS, _marginalRowDensitiesKernel, 1, 1, 1);
-
-        //    _convolveMaterial.EnableKeyword("USE_MIS");
-        //    _convolveMaterial.SetTexture("_ConditionalDensities", conditionalCdf);
-        //    _convolveMaterial.SetTexture("_MarginalRowDensities", marginalRowCdf);
-
-        //    FilterCubemapCommon(cmd, source, target, _faceWorldToViewMatrixMatrices);
-        //}
-
         override public void FilterCubemap(CommandBuffer cmd, Texture source, RenderTexture target)
         {
+            if (!_ggxIblSampleData || !_convolveMaterial)
+            {
+                // For an explicit filtering request on an unsupported API, preserve
+                // the source cubemap's mip chain without invoking compute.
+                int levels = Mathf.Min(source.mipmapCount, target.mipmapCount);
+                for (int face = 0; face < 6; face++)
+                    for (int mip = 0; mip < levels; mip++)
+                        cmd.CopyTexture(source, face, mip, target, face, mip);
+                return;
+            }
             FilterCubemapCommon(cmd, source, target, _faceWorldToViewMatrixMatrices);
         }
 

@@ -272,19 +272,26 @@ namespace FraxinusEngine.Rendering.Ultra
             this.useJobSystem = true;
             _lightCookieManager = initParams.lightCookieManager;
 
-            var gpuInitParams = new GPULights.InitParams();
-            gpuInitParams.lightCookieManager = initParams.lightCookieManager;
-            gpuInitParams.runtimeShaders = initParams.runtimeShaders;
-            _gpuLights = new GPULights(gpuInitParams);
-
-            _deferredLightingCS = gpuInitParams.runtimeShaders.deferredLightingCS;
             _runtimeShaders = initParams.runtimeShaders;
+        }
+
+        // Forward renderers also own this module, but their builds can strip every
+        // clustered lighting kernel. Resolve those resources only when a graph uses the cluster.
+        private void EnsureClusterLights()
+        {
+            if (_gpuLights != null) return;
+            _gpuLights = new GPULights(new GPULights.InitParams
+            {
+                lightCookieManager = _lightCookieManager,
+                runtimeShaders = _runtimeShaders
+            });
         }
 
         private void EnsureDeferredLightingKernels()
         {
             if (_deferredClassifyTilesKernel >= 0 && _deferredLightingKernels[2] >= 0)
                 return;
+            _deferredLightingCS = _runtimeShaders?.deferredLightingCS;
             // Forward-only builds may strip this compute shader. Resolve kernels only
             // when clustered deferred lighting actually needs to dispatch them.
             if (_deferredLightingCS == null || !_deferredLightingCS.HasKernel("DeferredClassifyTiles") ||
@@ -315,7 +322,7 @@ namespace FraxinusEngine.Rendering.Ultra
                 _stencilVisLightOffsets.Dispose();
 
             _getShadowLightIndexCallback = null;
-            _gpuLights.OnCameraCleanup(cmd);
+            _gpuLights?.OnCameraCleanup(cmd);
         }
 
         protected override void OnDispose()
@@ -326,7 +333,7 @@ namespace FraxinusEngine.Rendering.Ultra
             _clusterDeferredMaterial = null;
             CoreUtils.Destroy(_deferredPlusMaterial);
             _deferredPlusMaterial = null;
-            _gpuLights.Dispose();
+            _gpuLights?.Dispose();
             _gpuLights = null;
         }
 

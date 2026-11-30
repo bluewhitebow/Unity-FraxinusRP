@@ -15,6 +15,7 @@ namespace FraxinusEngine.Rendering.Ultra
 
             internal DeferredLights deferredLights;
             internal CpuLightListFrameData cpuLightLists;
+            internal IOpaqueRasterExtension extension;
 
             internal RendererListHandle rendererListHdl;
             internal RendererListHandle objectsWithErrorRendererListHdl;
@@ -112,7 +113,8 @@ namespace FraxinusEngine.Rendering.Ultra
             _filteringSettings = filteringSettings;
         }
 
-        internal void Render(RenderGraph renderGraph, ContextContainer frameData, TextureHandle cameraColor, TextureHandle cameraDepth)
+        internal void Render(RenderGraph renderGraph, ContextContainer frameData, TextureHandle cameraColor, TextureHandle cameraDepth,
+            GBufferPassNode producer)
         {
             ResourceData resourceData   = frameData.Get<ResourceData>();
             RenderingData renderingData = frameData.Get<RenderingData>();
@@ -125,9 +127,13 @@ namespace FraxinusEngine.Rendering.Ultra
             TextureHandle[] gbuffer;
 
             bool useCameraRenderingLayersTexture = deferredLights.useRenderingLayers && !deferredLights.useLightLayers;
+            var extension = OpaqueRasterExtensions.Prepare(renderGraph, frameData, producer, OpaqueRasterPath.GBuffer,
+                _filteringSettings.layerMask & renderingData.opaqueLayerMask.value, UsesPrimedDepth(cameraData), cameraColor, cameraDepth);
 
             using (var builder = renderGraph.AddRasterRenderPass<PassData>(_passName, out var passData, _profilingSampler))
             {
+                passData.extension = extension;
+                OpaqueRasterExtensions.Declare(builder, extension);
                 APRTRelightPass.UseLightingResources(builder, frameData);
                 passData.cpuLightLists = ForwardLights.UseLightingResources(builder, frameData);
                 GroundTruthAmbientOcclusionPass.UseLightingResources(builder, frameData);
@@ -195,7 +201,7 @@ namespace FraxinusEngine.Rendering.Ultra
             var drawingSettings = CreateDrawingSettings(lightModeTag, renderingData, cameraData, lightData, cameraData.defaultOpaqueSortFlags);
             var filterSettings = _filteringSettings;
 
-            if (gbufferDepthPriming && !cameraData.isSubContext && cameraData.renderer.useDepthPriming && (cameraData.renderType == CameraRenderType.Base || cameraData.clearDepth))
+            if (UsesPrimedDepth(cameraData))
             {
                 _renderStateBlock.depthState = new DepthState(false, CompareFunction.Equal);
                 _renderStateBlock.mask |= RenderStateMask.Depth;
@@ -233,6 +239,9 @@ namespace FraxinusEngine.Rendering.Ultra
             RenderingUtils.CreateRendererListObjectsWithError(renderGraph, ref renderingData.cullResults, cameraData.camera, filterSettings, SortingCriteria.None, ref passData.objectsWithErrorRendererListHdl);
         }
 
+        private bool UsesPrimedDepth(CameraData cameraData) => gbufferDepthPriming && !cameraData.isSubContext &&
+            cameraData.renderer.useDepthPriming && (cameraData.renderType == CameraRenderType.Base || cameraData.clearDepth);
+
         static void ExecutePass(RasterCommandBuffer cmd, PassData data, RendererList rendererList, RendererList errorRendererList)
         {
             bool usesRenderingLayers = data.deferredLights.useRenderingLayers && !data.deferredLights.hasRenderingLayerPrepass;
@@ -243,6 +252,7 @@ namespace FraxinusEngine.Rendering.Ultra
                 data.deferredLights.ClearStencilPartial(cmd);
 
             cmd.DrawRendererList(rendererList);
+            data.extension?.Execute(cmd);
 
             // Render objects that did not match any shader pass with error shader
             RenderingUtils.DrawRendererListObjectsWithError(cmd, ref errorRendererList);

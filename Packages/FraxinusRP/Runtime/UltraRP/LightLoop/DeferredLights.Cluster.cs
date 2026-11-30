@@ -54,6 +54,7 @@ namespace FraxinusEngine.Rendering.Ultra
 
         public void RenderClusterLights(RenderGraph renderGraph, ContextContainer frameData)
         {
+            EnsureClusterLights();
             RenderingData renderingData = frameData.Get<RenderingData>();
             CameraData cameraData = frameData.Get<CameraData>();
             LightData lightData = frameData.Get<LightData>();
@@ -78,6 +79,7 @@ namespace FraxinusEngine.Rendering.Ultra
 
         internal void RenderContextLightGrid(RenderGraph graph, ContextContainer frameData)
         {
+            EnsureClusterLights();
             // A ContextBegin changes resolution only. Light bounds and light data
             // remain valid for the shared view; pixel-addressed grids do not.
             _gpuLights.PreSetup(frameData.Get<LightData>(), frameData.Get<CameraData>());

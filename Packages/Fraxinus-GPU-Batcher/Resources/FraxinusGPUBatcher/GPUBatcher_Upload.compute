@@ -4,9 +4,9 @@
 #pragma use_dxc vulkan metal
 
 #if UNITY_VERSION >= 600000
-#pragma only_renderers d3d11 vulkan metal webgpu playstation xboxseries switch
+#pragma only_renderers d3d11 gles3 vulkan metal webgpu playstation xboxseries switch
 #else
-#pragma only_renderers d3d11 vulkan metal playstation xboxseries switch
+#pragma only_renderers d3d11 gles3 vulkan metal playstation xboxseries switch
 #endif
 
 // buffer upload + copy kernels
@@ -37,7 +37,7 @@
 #pragma kernel UpdateFadeStatesPerInstance
 #pragma kernel UpdateFadeStatesPerPrototype
 
-#include "GPUBatcher_Common.hlsl"
+#include "Packages/com.bluewhitebow.fraxinus-gpu-batcher/Shaders/Compute/GPUBatcher_Common.hlsl"
 
 // instance data (post-matrix: cull data; pre-matrix: position + sigDensityPacked)
 StructuredBuffer<InstanceInput> _Instances;

@@ -96,7 +96,8 @@ namespace Fraxinus.GPUBatcher.Integration
             var batcher = GPUBatcherRenderer.instance;
             if (batcher == null || !batcher.isInitialized) return;
             int cameraId = GPUBatcherHelpers.GetViewID(camera);
-            var renderer = camera.TryGetComponent(out UltraAdditionalCameraData data) ? data.scriptableRenderer : asset.scriptableRenderer;
+            var renderer = camera.cameraType != CameraType.SceneView && camera.TryGetComponent(out UltraAdditionalCameraData data)
+                ? data.scriptableRenderer ?? asset.scriptableRenderer : asset.scriptableRenderer;
             if (!HasMainInjection(renderer, typeof(GPUBatcherCullingPass)))
             {
                 batcher.DisableCameraHZB(cameraId);
@@ -105,7 +106,10 @@ namespace Fraxinus.GPUBatcher.Integration
             bool useHZB = batcher.isGPUOcclusionEnabled && SupportsOcclusion(camera) &&
                 HasMainInjection(renderer, HZBInjectionType(GPUBatcherConfig.instance.useHZBRetestPass));
             if (!useHZB) batcher.DisableCameraHZB(cameraId);
-            batcher.EnqueueDeferredCulling(cameraId, useHZB);
+            if (GPUBatcherRenderer.activeIndirectRenderer != null)
+                batcher.SetIndirectHZBRequest(cameraId, useHZB);
+            else
+                batcher.EnqueueDeferredCulling(cameraId, useHZB);
         }
     }
 
@@ -134,8 +138,14 @@ namespace Fraxinus.GPUBatcher.Integration
                 var size = GPUBatcherCullingInjector.DepthDimensions(camera.cameraTargetDescriptor);
                 batcher.EnsureHZBAtlas(camera.camera, size.x, size.y);
             }
-            GPUBatcherRenderGraphPasses.RecordDeferredCullingPass(graph, batcher,
-                "FraxinusGPUBatcher.Culling", cameraId, batcher.isGPUOcclusionEnabled);
+            bool bindAtlas = batcher.HasPendingHZBForCamera(cameraId) && batcher.GetCameraHZBRTHandle(cameraId) != null;
+            if (!bindAtlas) batcher.DisableCameraHZB(cameraId);
+            var atlas = bindAtlas ? GPUBatcherHZBInjection.ImportAtlas(graph, frame, batcher, cameraId) : default;
+            if (GPUBatcherRenderer.activeIndirectRenderer != null)
+                batcher.TryRecordIndirectCull(graph, camera.camera, atlas);
+            else
+                GPUBatcherRenderGraphPasses.RecordDeferredCullingPass(graph, batcher,
+                    "FraxinusGPUBatcher.Culling", cameraId, bindAtlas, atlas: atlas);
         }
         protected override void OnCameraCleanup(CommandBuffer cmd) { }
         protected override void OnDispose() { }
@@ -148,10 +158,20 @@ namespace Fraxinus.GPUBatcher.Integration
             public bool active;
             public bool recorded;
             public bool retest;
-            public override void Reset() { active = false; recorded = false; retest = false; }
+            public TextureHandle atlas;
+            public override void Reset() { active = false; recorded = false; retest = false; atlas = default; }
         }
 
         internal static void Reset(ContextContainer frame) => frame.GetOrCreate<HZBFrameData>().Reset();
+
+        // Import once per camera graph so the scheduler sees history read, build
+        // and retest as accesses to the same resource.
+        internal static TextureHandle ImportAtlas(RenderGraph graph, ContextContainer frame, GPUBatcherRenderer renderer, int cameraId)
+        {
+            var prepared = frame.GetOrCreate<HZBFrameData>();
+            if (!prepared.atlas.IsValid()) prepared.atlas = graph.ImportTexture(renderer.GetCameraHZBRTHandle(cameraId));
+            return prepared.atlas;
+        }
 
         internal static RenderPassInputSummary Requirements(bool retest) => new RenderPassInputSummary
         {
@@ -175,7 +195,7 @@ namespace Fraxinus.GPUBatcher.Integration
             if (!GPUBatcherCullingInjector.SupportsOcclusion(camera.camera) ||
                 (camera.cameraTargetDescriptor.dimension != TextureDimension.Tex2D &&
                  camera.cameraTargetDescriptor.dimension != TextureDimension.Tex2DArray) ||
-                !batcher.isGPUOcclusionEnabled || !batcher.HasPendingCullingForCamera(cameraId) ||
+                !batcher.isGPUOcclusionEnabled || !batcher.HasPendingHZBForCamera(cameraId) ||
                 !GPUBatcherCullingInjector.HasMainInjection(camera.renderer, typeof(GPUBatcherCullingPass)))
             {
                 batcher.DisableCameraHZB(cameraId);
@@ -200,7 +220,8 @@ namespace Fraxinus.GPUBatcher.Integration
             // Retest consumes the complete prepass. History consumes final opaque
             // depth even if cameraDepthTexture was copied earlier in the frame.
             var depth = retest ? resources.cameraDepthTexture : resources.activeDepthTexture;
-            if (!depth.IsValid())
+            if (!depth.IsValid() || batcher.GetCameraHZBRTHandle(cameraId) == null ||
+                !batcher.HasPendingHZBForCamera(cameraId))
             {
                 batcher.DisableCameraHZB(cameraId);
                 return;
@@ -210,6 +231,13 @@ namespace Fraxinus.GPUBatcher.Integration
             int width = size.x;
             int height = size.y;
             var sourceInfo = graph.GetRenderTargetInfo(depth);
+            var dimension = graph.GetTextureDesc(depth).dimension;
+            if ((dimension != TextureDimension.Tex2D && dimension != TextureDimension.Tex2DArray) ||
+                (sourceInfo.msaaSamples > 1 && sourceInfo.bindMS && batcher.HZBResolveMSAAKernel(dimension == TextureDimension.Tex2DArray) < 0))
+            {
+                batcher.DisableCameraHZB(cameraId);
+                return;
+            }
             bool sourceArray = graph.GetTextureDesc(depth).dimension == TextureDimension.Tex2DArray;
             if (sourceInfo.msaaSamples > 1 && sourceInfo.bindMS)
             {
@@ -218,9 +246,12 @@ namespace Fraxinus.GPUBatcher.Integration
                 sourceArray = false; // the selected source slice resolves to a 2D texture
             }
             GPUBatcherRenderGraphPasses.RecordHZBBuildPass(graph, batcher, "FraxinusGPUBatcher.HZBBuild", cameraId, depth, width, height,
-                sourceTextureArray: sourceArray);
+                sourceTextureArray: sourceArray, atlas: prepared.atlas);
             if (retest)
-                GPUBatcherRenderGraphPasses.RecordHZBCullPass(graph, batcher, "FraxinusGPUBatcher.HZBRetest", cameraId);
+            {
+                batcher.GetIndirectCullHandles(camera.camera, out var args, out var visibility);
+                GPUBatcherRenderGraphPasses.RecordHZBCullPass(graph, batcher, "FraxinusGPUBatcher.HZBRetest", cameraId, args, visibility, prepared.atlas);
+            }
         }
     }
 

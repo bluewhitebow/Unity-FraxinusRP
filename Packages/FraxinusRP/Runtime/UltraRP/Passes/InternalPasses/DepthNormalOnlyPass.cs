@@ -11,6 +11,7 @@ namespace FraxinusEngine.Rendering.Ultra
     {
         private class PassData
         {
+            internal IOpaqueRasterExtension extension;
             internal TextureHandle cameraDepthTexture;
             internal TextureHandle cameraNormalsTexture;
             internal bool accurateGbufferNormals;
@@ -70,14 +71,20 @@ namespace FraxinusEngine.Rendering.Ultra
                 return GraphicsFormat.R32G32B32A32_SFloat; // fallback
         }
 
-        internal void Render(RenderGraph renderGraph, ContextContainer frameData, TextureHandle cameraNormalsTexture, TextureHandle cameraDepthTexture, TextureHandle renderingLayersTexture, uint batchLayerMask, bool setGlobalDepth, bool setGlobalTextures)
+        internal void Render(RenderGraph renderGraph, ContextContainer frameData, TextureHandle cameraNormalsTexture,
+            TextureHandle cameraDepthTexture, TextureHandle renderingLayersTexture, uint batchLayerMask,
+            bool setGlobalDepth, bool setGlobalTextures, RenderDrivenPass producer = null)
         {
             RenderingData renderingData = frameData.Get<RenderingData>();
             CameraData cameraData = frameData.Get<CameraData>();
             LightData lightData = frameData.Get<LightData>();
+            var extension = OpaqueRasterExtensions.Prepare(renderGraph, frameData, producer, OpaqueRasterPath.DepthNormals,
+                _filteringSettings.layerMask, false, cameraNormalsTexture, cameraDepthTexture);
 
             using (var builder = renderGraph.AddRasterRenderPass<PassData>(_passName, out var passData, _profilingSampler))
             {
+                passData.extension = extension;
+                OpaqueRasterExtensions.Declare(builder, extension);
                 passData.cameraNormalsTexture = cameraNormalsTexture;
                 builder.SetRenderAttachment(cameraNormalsTexture, 0, AccessFlags.Write);
                 passData.cameraDepthTexture = cameraDepthTexture;
@@ -144,6 +151,7 @@ namespace FraxinusEngine.Rendering.Ultra
 
             // Draw
             cmd.DrawRendererList(rendererList);
+            passData.extension?.Execute(cmd);
 
             // Clean up
             if (passData.enableRenderingLayers)

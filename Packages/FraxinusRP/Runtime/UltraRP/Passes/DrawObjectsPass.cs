@@ -51,6 +51,7 @@ namespace FraxinusEngine.Rendering.Ultra
             internal RendererListHandle rendererListHdl;
             internal RendererListHandle objectsWithErrorRendererListHdl;
             internal DebugRendererLists debugRendererLists;
+            internal IOpaqueRasterExtension extension;
         }
 
         [Input("Camera Target")]
@@ -195,6 +196,11 @@ namespace FraxinusEngine.Rendering.Ultra
             }
         }
 
+        // An external material pass must match this node's filtering and fixed-function state.
+        public bool supportsOpaqueRasterExtensions => _isOpaque && _renderQueueType == RenderQueueType.Opaque &&
+            _overrideMode == OverrideMaterialMode.None && !_overrideDepthState && !_useSortingLayerFilter &&
+            _stencilSettings?.overrideStencilState != true;
+
         public string sortingLayerName
         {
             get => _sortingLayerName;
@@ -266,6 +272,11 @@ namespace FraxinusEngine.Rendering.Ultra
             
             if (isOpaque)
             {
+                IOpaqueRasterExtension extension = null;
+                if (OpaqueRasterExtensions.hasProviders && supportsOpaqueRasterExtensions &&
+                    !renderingData.hasDeferred && GetActiveDebugHandler(cameraData) == null)
+                    extension = OpaqueRasterExtensions.Prepare(renderGraph, frameData, this, OpaqueRasterPath.Forward,
+                        _filteringSettings.layerMask, UsesPrimedDepth(cameraData), colorTarget, depthTarget);
                 var passCount = needsOccluderUpdate ? 2 : 1;
                 for (int passIndex = 0; passIndex < passCount; ++passIndex)
                 {
@@ -291,11 +302,12 @@ namespace FraxinusEngine.Rendering.Ultra
                             mainShadowsTexture,
                             additionalShadowsTexture,
                             renderinglayerSetting.renderingLayersMaskSize,
-                            batchLayerMask);
+                            batchLayerMask, passIndex == 0 ? extension : null);
                         renderer.SetRenderingLayersGlobalTextures(renderGraph);
                     }
                     else
-                        Render(renderGraph, context, frameData, colorTarget, depthTarget, mainShadowsTexture, additionalShadowsTexture, batchLayerMask);
+                        Render(renderGraph, context, frameData, colorTarget, depthTarget, mainShadowsTexture, additionalShadowsTexture,
+                            batchLayerMask, passIndex == 0 ? extension : null);
 
                     if (needsOccluderUpdate)
                     {
@@ -320,7 +332,7 @@ namespace FraxinusEngine.Rendering.Ultra
         private void Render(RenderGraph renderGraph, ScriptableRenderContext context, ContextContainer frameData, 
             in TextureHandle colorTarget, in TextureHandle depthTarget,
             in TextureHandle mainShadowsTexture, in TextureHandle additionalShadowsTexture,
-            uint batchLayerMask = uint.MaxValue)
+            uint batchLayerMask = uint.MaxValue, IOpaqueRasterExtension extension = null)
         {
             ResourceData resourceData   = frameData.Get<ResourceData>();
             RenderingData renderingData = frameData.Get<RenderingData>();
@@ -329,6 +341,8 @@ namespace FraxinusEngine.Rendering.Ultra
 
             using (var builder = renderGraph.AddRasterRenderPass<PassData>("Draw Objects Pass", out var passData, profilingSampler))
             {
+                passData.extension = extension;
+                OpaqueRasterExtensions.Declare(builder, extension);
                 builder.UseAllGlobalTextures(true);
                 APRTRelightPass.UseLightingResources(builder, frameData);
                 AreaLightsPass.UseLightingResources(builder, frameData);
@@ -379,10 +393,12 @@ namespace FraxinusEngine.Rendering.Ultra
         private void RenderWithRenderingLayers(RenderGraph renderGraph, ContextContainer frameData, 
             TextureHandle colorTarget, TextureHandle renderingLayersTexture, TextureHandle depthTarget, 
             TextureHandle mainShadowsTexture, TextureHandle additionalShadowsTexture, 
-            RenderingLayerUtils.MaskSize maskSize, uint batchLayerMask = uint.MaxValue)
+            RenderingLayerUtils.MaskSize maskSize, uint batchLayerMask = uint.MaxValue, IOpaqueRasterExtension extension = null)
         {
             using (var builder = renderGraph.AddRasterRenderPass<RenderingLayersPassData>(passName, out var passData, profilingSampler))
             {
+                passData.basePassData.extension = extension;
+                OpaqueRasterExtensions.Declare(builder, extension);
                 APRTRelightPass.UseLightingResources(builder, frameData);
                 AreaLightsPass.UseLightingResources(builder, frameData);
                 passData.basePassData.cpuLightLists = ForwardLights.UseLightingResources(builder, frameData);
@@ -521,11 +537,14 @@ namespace FraxinusEngine.Rendering.Ultra
         }
 #endif
 
+        private bool UsesPrimedDepth(CameraData cameraData) => !cameraData.isSubContext && cameraData.renderer.useDepthPriming &&
+            _isOpaque && (cameraData.renderType == CameraRenderType.Base || cameraData.clearDepth);
+
         void InitRendererLists(RenderingData renderingData, CameraData cameraData, LightData lightData, ref PassData passData, ScriptableRenderContext context, RenderGraph renderGraph)
         {
             ref Camera camera = ref cameraData.camera;
             var sortFlags = (_isOpaque) ? cameraData.defaultOpaqueSortFlags : SortingCriteria.CommonTransparent;
-            if (!cameraData.isSubContext && cameraData.renderer.useDepthPriming && _isOpaque && (cameraData.renderType == CameraRenderType.Base || cameraData.clearDepth))
+            if (UsesPrimedDepth(cameraData))
                 sortFlags = SortingCriteria.SortingLayer | SortingCriteria.RenderQueue | SortingCriteria.OptimizeStateChanges | SortingCriteria.CanvasOrder;
 
             var filterSettings = _filteringSettings;
@@ -542,7 +561,7 @@ namespace FraxinusEngine.Rendering.Ultra
             var shaderTags = _isOpaque && _forwardOnlyInDeferred && renderingData.hasDeferred
                 ? _deferredForwardOnlyTagIds : _shaderTagIdList;
             DrawingSettings drawingSettings = RenderingUtils.CreateDrawingSettings(shaderTags, renderingData, cameraData, lightData, sortFlags);
-            if (!cameraData.isSubContext && cameraData.renderer.useDepthPriming && _isOpaque && (cameraData.renderType == CameraRenderType.Base || cameraData.clearDepth))
+            if (UsesPrimedDepth(cameraData))
             {
                 _renderStateBlock.depthState = new DepthState(false, CompareFunction.Equal);
                 _renderStateBlock.mask |= RenderStateMask.Depth;
@@ -630,6 +649,7 @@ namespace FraxinusEngine.Rendering.Ultra
             else
             {
                 cmd.DrawRendererList(rendererList);
+                data.extension?.Execute(cmd);
                 RenderingUtils.DrawRendererListObjectsWithError(cmd, ref objectsWithErrorRendererList);
             }
         }

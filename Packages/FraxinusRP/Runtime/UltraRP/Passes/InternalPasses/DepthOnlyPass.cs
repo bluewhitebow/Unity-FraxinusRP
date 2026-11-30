@@ -10,6 +10,7 @@ namespace FraxinusEngine.Rendering.Ultra
         private class PassData
         {
             internal RendererListHandle rendererList;
+            internal IOpaqueRasterExtension extension;
         }
 
         internal ShaderTagId shaderTagId { get; set; } = k_shaderTagId;
@@ -44,15 +45,19 @@ namespace FraxinusEngine.Rendering.Ultra
         protected override void OnDispose() { }
 
 
-        internal void Render(RenderGraph renderGraph, ContextContainer frameData, ref TextureHandle cameraDepthTexture, uint batchLayerMask, bool setGlobalDepth)
+        internal void Render(RenderGraph renderGraph, ContextContainer frameData, ref TextureHandle cameraDepthTexture,
+            uint batchLayerMask, bool setGlobalDepth, RenderDrivenPass producer = null)
         {
             RenderingData renderingData = frameData.Get<RenderingData>();
             CameraData cameraData       = frameData.Get<CameraData>();
             LightData lightData         = frameData.Get<LightData>();
-
+            var extension = OpaqueRasterExtensions.Prepare(renderGraph, frameData, producer, OpaqueRasterPath.DepthOnly,
+                _filteringSettings.layerMask, false, default, cameraDepthTexture);
 
             using (var builder = renderGraph.AddRasterRenderPass<PassData>(_passName, out var passData, _profilingSampler))
             {
+                passData.extension = extension;
+                OpaqueRasterExtensions.Declare(builder, extension);
                 var param = InitRendererListParams(renderingData, cameraData, lightData);
 #if UNITY_6000_0_OR_NEWER
                 param.filteringSettings.batchLayerMask = batchLayerMask;
@@ -72,6 +77,7 @@ namespace FraxinusEngine.Rendering.Ultra
                     using (new ProfilingScope(context.cmd, ProfilingSampler.Get(UltraRPProfileId.DepthPrepass)))
                     {
                         context.cmd.DrawRendererList(data.rendererList);
+                        data.extension?.Execute(context.cmd);
                     }
                 });
             }

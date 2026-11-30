@@ -5,9 +5,9 @@
 #pragma use_dxc vulkan metal
 
 #if UNITY_VERSION >= 600000
-#pragma only_renderers d3d11 vulkan metal webgpu playstation xboxseries switch
+#pragma only_renderers d3d11 gles3 vulkan metal webgpu playstation xboxseries switch
 #else
-#pragma only_renderers d3d11 vulkan metal playstation xboxseries switch
+#pragma only_renderers d3d11 gles3 vulkan metal playstation xboxseries switch
 #endif
 
 #pragma kernel HZBDownscaleSPD
@@ -18,8 +18,8 @@
 
 #pragma multi_compile_local _ HZB_SOURCE_TEXARRAY
 
-#include "GPUBatcher_Common.hlsl"
-#include "GPUBatcher_HZB.hlsl"
+#include "Packages/com.bluewhitebow.fraxinus-gpu-batcher/Shaders/Compute/GPUBatcher_Common.hlsl"
+#include "Packages/com.bluewhitebow.fraxinus-gpu-batcher/Shaders/Compute/GPUBatcher_HZB.hlsl"
 
 
 // HZB downscale: normalize device depth before reducing the canonical atlas.
@@ -42,7 +42,7 @@ RWTexture2D<float> _HZBMipOut;
 // mips 5+: handled by tail kernel (separate dispatch).
 
 #define SPD_TILE 16
-#if defined(SHADER_API_VULKAN) && (defined(UNITY_PLATFORM_ANDROID) || defined(SHADER_API_MOBILE))
+#if defined(SHADER_API_GLES3) || (defined(SHADER_API_VULKAN) && (defined(UNITY_PLATFORM_ANDROID) || defined(SHADER_API_MOBILE)))
 #define SPD_GROUP_Y 8
 #else
 #define SPD_GROUP_Y SPD_TILE

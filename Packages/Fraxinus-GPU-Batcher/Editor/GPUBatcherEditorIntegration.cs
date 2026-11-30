@@ -13,9 +13,12 @@ namespace Fraxinus.GPUBatcher.Editor
     {
         private static readonly HashSet<GameObject> s_dirtyPrototypes = new();
         private static bool s_pendingProcess;
+        private static double s_nextBackendCheck;
 
         static GPUBatcherEditorIntegration()
         {
+            if (Rendering.BRGIndirectSubmission.hasNativeApi && !AssetDatabase.IsAssetImportWorkerProcess())
+                EditorApplication.update += ApplyConfiguredBackend;
             if (!GPUBatcherRenderer.canSubmitDraws) return;
             GPUBatcherRenderer.editorOnPrototypeDirty = OnMarkPrototypeDirty;
 
@@ -80,6 +83,33 @@ namespace Fraxinus.GPUBatcher.Editor
         }
 
         #endregion
+
+        // Keep this on the editor lifecycle. Importing/saving the settings asset can discard
+        // a delayCall registered on the old asset between OnValidate and the next editor tick.
+        private static void ApplyConfiguredBackend()
+        {
+            var renderer = GPUBatcherRenderer.initializedRenderer;
+            if (EditorApplication.timeSinceStartup < s_nextBackendCheck) return;
+            s_nextBackendCheck = EditorApplication.timeSinceStartup + 0.25;
+            if (EditorApplication.isCompiling || EditorApplication.isUpdating ||
+                EditorApplication.isPlayingOrWillChangePlaymode != EditorApplication.isPlaying) return;
+
+            var config = GPUBatcherConfig.instance;
+            if (renderer == null)
+            {
+                if (!EditorApplication.isPlaying && config && config.backend == GPUBatcherBackendKind.Indirect)
+                    TerrainGPUBatcherRegisterer.RecoverLoadedTerrains();
+                return;
+            }
+            var previous = GPUBatcherRenderer.activeBackend;
+            if (!config || config.backend == previous) return;
+
+            renderer.Reinitialize();
+            var current = GPUBatcherRenderer.activeBackend;
+            Debug.Log($"Fraxinus GPU Batcher: requested {config.backend}, active {current?.ToString() ?? "None"} (previously {previous}).", config);
+            EditorApplication.QueuePlayerLoopUpdate();
+            UnityEditorInternal.InternalEditorUtility.RepaintAllViews();
+        }
 
         #region Scene View Overlay
 

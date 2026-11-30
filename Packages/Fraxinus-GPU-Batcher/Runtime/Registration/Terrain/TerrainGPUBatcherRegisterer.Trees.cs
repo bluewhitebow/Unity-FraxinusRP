@@ -444,6 +444,7 @@ namespace Fraxinus.GPUBatcher
             if (!_debugSkipTreeBRGUpload)
             {
                 float chunkCull = Mathf.Min(_terrain.treeDistance, s_treeRenderDistance);
+                if (_runningIndirect) _pendingIndirectWrites[link.id] = count;
                 WriteChunk(link, instSlice, chunkBounds, chunkCull, s_treeRenderDistance);
             }
 

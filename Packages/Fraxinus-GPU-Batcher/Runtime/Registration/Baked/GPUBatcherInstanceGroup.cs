@@ -99,7 +99,16 @@ namespace Fraxinus.GPUBatcher
         protected override void OnEnable()
         {
             if (!_baked || _instanceCount == 0) return;
+            if (!CanUseSelectedBackend()) return;
             base.OnEnable();
+        }
+
+        protected override bool CanUseSelectedBackend()
+        {
+            if (GPUBatcherRenderer.selectedBackend != GPUBatcherBackendKind.Indirect) return true;
+            if (_baked && _instanceCount > 0)
+                Debug.LogWarning($"'{name}' contains {_instanceCount} baked instances. To render this group, select BRG, or Expand it in the editor to restore its scene renderers.", this);
+            return false;
         }
 
         protected override void OnInitialize()
