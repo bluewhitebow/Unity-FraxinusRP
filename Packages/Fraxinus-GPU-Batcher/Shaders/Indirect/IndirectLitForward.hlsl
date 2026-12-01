@@ -17,11 +17,12 @@
 Varyings IndirectForwardVertex(IndirectAttributes input, out nointerpolation float lodFade : TEXCOORD12)
 {
     uint slot = FraxinusIndirectSlot(input.instanceID, lodFade);
-    float3 world = FraxinusIndirectPositionWS(slot, input.positionOS);
+    float3 world, normal;
+    FraxinusIndirectPositionNormalWS(slot, input.positionOS, input.normalOS, world, normal);
     Varyings output = (Varyings)0;
     output.positionCS = TransformWorldToHClip(world);
     output.positionWS = world;
-    output.normalWS = FraxinusIndirectNormalWS(slot, input.normalOS);
+    output.normalWS = normal;
     output.uv = TRANSFORM_TEX(input.uv, _BaseMap);
     OUTPUT_SH4(world, output.normalWS, GetWorldSpaceNormalizeViewDir(world), output.vertexSH, output.probeOcclusion);
 #if !defined(_FOG_FRAGMENT)

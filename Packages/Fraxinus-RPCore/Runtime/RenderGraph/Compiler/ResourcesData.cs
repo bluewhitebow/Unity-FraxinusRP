@@ -147,11 +147,11 @@ namespace UnityEngine.Rendering.RenderGraphModule.NativeRenderPassCompiler
         public void RegisterReadingPass(CompilerContextData ctx, ResourceHandle h, int passId, int index)
         {
 #if DEVELOPMENT_BUILD || UNITY_EDITOR
-            if (numReaders >= ctx.resources.MaxReaders)
+            if (numReaders >= ctx.resources.MaxReaders(h))
             {
                 string passName = ctx.GetPassName(passId);
                 string resourceName = ctx.GetResourceName(h);
-                throw new Exception($"Maximum '{ctx.resources.MaxReaders}' passes can use a single graph output as input. Pass {passName} is trying to read {resourceName}.");
+                throw new Exception($"Maximum '{ctx.resources.MaxReaders(h)}' passes can use a single graph output as input. Pass {passName} is trying to read {resourceName}.");
             }
 #endif
             ctx.resources.readerData[h.iType][ctx.resources.IndexReader(h, numReaders)] = new ResourceReaderData
@@ -195,8 +195,13 @@ namespace UnityEngine.Rendering.RenderGraphModule.NativeRenderPassCompiler
         public NativeList<ResourceVersionedData>[] versionedData; // Flattened fixed size array storing up to MaxVersions versions per resource id.
         public NativeList<ResourceReaderData>[] readerData; // Flattened fixed size array storing up to MaxReaders per resource id per version.
 
-        public int MaxVersions;
-        public int MaxReaders;
+        // Each resource type owns a separate flattened table. Keep the strides used
+        // to allocate that table for every lookup during the lifetime of this graph.
+        private readonly int[] m_VersionStride = new int[(int)RenderGraphResourceType.Count];
+        private readonly int[] m_ReaderStride = new int[(int)RenderGraphResourceType.Count];
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal int MaxReaders(ResourceHandle h) => m_ReaderStride[h.iType];
 
         public DynamicArray<Name>[] resourceNames;
 
@@ -242,11 +247,10 @@ namespace UnityEngine.Rendering.RenderGraphModule.NativeRenderPassCompiler
 
         public void Initialize(RenderGraphResourceRegistry resources)
         {
-            uint maxReaders = 0;
-            uint maxWriters = 0;
-
             for (int t = 0; t < (int)RenderGraphResourceType.Count; t++)
             {
+                uint maxReaders = 0;
+                uint maxWriters = 0;
                 RenderGraphResourceType resourceType = (RenderGraphResourceType) t;
                 var numResources = resources.GetResourceCount(resourceType);
 
@@ -308,13 +312,13 @@ namespace UnityEngine.Rendering.RenderGraphModule.NativeRenderPassCompiler
                     maxWriters = Math.Max(maxWriters, rll.writeCount);
                 }
 
-                // The first resource is a null resource, so we need to add 1 to the count.
-                MaxReaders = (int)maxReaders + 1;
-                MaxVersions = (int)maxWriters + 1;
+                int readers = m_ReaderStride[t] = checked((int)maxReaders + 1);
+                int versions = m_VersionStride[t] = checked((int)maxWriters + 1);
+                int versionEntries = checked(versions * numResources);
 
                 // Clear the other caching structures, they will be filled later
-                AllocateAndResizeNativeListIfNeeded(ref versionedData[t], MaxVersions * numResources, NativeArrayOptions.ClearMemory);
-                AllocateAndResizeNativeListIfNeeded(ref readerData[t], MaxVersions * MaxReaders * numResources, NativeArrayOptions.ClearMemory);
+                AllocateAndResizeNativeListIfNeeded(ref versionedData[t], versionEntries, NativeArrayOptions.ClearMemory);
+                AllocateAndResizeNativeListIfNeeded(ref readerData[t], checked(versionEntries * readers), NativeArrayOptions.ClearMemory);
             }
         }
 
@@ -323,10 +327,10 @@ namespace UnityEngine.Rendering.RenderGraphModule.NativeRenderPassCompiler
         public int Index(ResourceHandle h)
         {
 #if UNITY_EDITOR // Hot path
-            if (h.version < 0 || h.version >= MaxVersions)
+            if (h.version < 0 || h.version >= m_VersionStride[h.iType])
                 throw new Exception("Invalid version: " + h.version);
 #endif
-            return h.index * MaxVersions + h.version;
+            return h.index * m_VersionStride[h.iType] + h.version;
         }
 
         // Flatten array index
@@ -334,12 +338,10 @@ namespace UnityEngine.Rendering.RenderGraphModule.NativeRenderPassCompiler
         public int IndexReader(ResourceHandle h, int readerID)
         {
 #if UNITY_EDITOR // Hot path
-            if (h.version < 0 || h.version >= MaxVersions)
-                throw new Exception("Invalid version");
-            if (readerID < 0 || readerID >= MaxReaders)
+            if (readerID < 0 || readerID >= m_ReaderStride[h.iType])
                 throw new Exception("Invalid reader");
 #endif
-            return (h.index * MaxVersions + h.version) * MaxReaders + readerID;
+            return Index(h) * m_ReaderStride[h.iType] + readerID;
         }
 
         // Lookup data for a given handle

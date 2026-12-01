@@ -263,6 +263,11 @@ namespace Fraxinus.GPUBatcher
 
         #region GPU Dispatch Helpers
 
+        // Only O2W feeds the shared vertex texture. PrevM, color, SH and wind
+        // uploads do not invalidate it. Replacing the underlying buffer is detected
+        // independently when a view prepares its atlas.
+        private ulong _matrixAtlasEpoch;
+
         // GPU-side buffer region copy (both buffers must have Target.Raw)
         private void GPUCopyBufferRegion(GraphicsBuffer src, int srcOffsetBytes,
                                           GraphicsBuffer dst, int dstOffsetBytes,
@@ -315,6 +320,11 @@ namespace Fraxinus.GPUBatcher
             _uploadShader.SetInt(s_idTrsPrevMMode, prevMMode);
 
             DispatchSafe(_uploadShader, _computeMatricesBatchedKernel, UploadGroupCount(count));
+            ++_matrixAtlasEpoch;
+#if FRAXINUS_RP && (UNITY_6000_0_OR_NEWER || TUANJIE_1_8_OR_NEWER)
+            if (_indirectMatrixAtlas is { } atlas)
+                for (int i = 0; i < count; i++) atlas.MarkRange(_matrixAtlasEpoch, slots[i], 1);
+#endif
             return true;
         }
 
@@ -421,6 +431,7 @@ namespace Fraxinus.GPUBatcher
             if (_perInstanceColorEnabled)
                 _uploadShader.SetInt(_ColorRegionOffsetUint, _colorRegionByteOffset / 4);
             DispatchSafe(_uploadShader, _batchComputeMatricesKernel, cmdCount);
+            ++_matrixAtlasEpoch;
         }
 
         private void GPUBatchClearInstances(GraphicsBuffer cmdBuffer, int cmdCount, GraphicsBuffer dst)
@@ -515,6 +526,7 @@ namespace Fraxinus.GPUBatcher
             int liveOffset, int count)
         {
             if (count <= 0 || !_stagingCpuArray.IsCreated) return;
+            ForgetUniformLodSlot(liveOffset);
             _poolStagedFrame[liveOffset / k_poolSize] = _renderCycleCounter;
 
             int remaining = count;
@@ -585,6 +597,7 @@ namespace Fraxinus.GPUBatcher
                 int slot = slotIndices[i];
                 if ((uint)slot < (uint)stampSlots)
                 {
+                    ForgetUniformLodSlot(slot);
                     _poolStagedFrame[slot / k_poolSize] = _renderCycleCounter;
                     _poolRmwStagedFrame[slot / k_poolSize] = _renderCycleCounter;
                 }
@@ -1152,13 +1165,23 @@ namespace Fraxinus.GPUBatcher
 #if UNITY_EDITOR
                         DebugMirrorApplyMatrixInitColorReset(_preFlushedUploads);
 #endif
-                        _preFlushedUploads.Clear();
                     }
                     if (_stagedUploads.Length > 0)
                         _batchCmdBuffer.SetData(_stagedUploads.AsArray(), 0, offset, _stagedUploads.Length);
 
                     GPUBatchComputeMatrices(_batchCmdBuffer, totalMatrixCmds,
                         _instanceBuffer, _matrixBuffer, _poolCapacity * k_poolSize, k_prevMInit);
+#if FRAXINUS_RP && (UNITY_6000_0_OR_NEWER || TUANJIE_1_8_OR_NEWER)
+                    if (_indirectMatrixAtlas is { } atlas)
+                    {
+                        if (hasPreFlushed)
+                            for (int i = 0; i < _preFlushedUploads.Length; ++i)
+                                atlas.MarkRange(_matrixAtlasEpoch, _preFlushedUploads[i].liveOffset, _preFlushedUploads[i].count);
+                        for (int i = 0; i < _stagedUploads.Length; ++i)
+                            atlas.MarkRange(_matrixAtlasEpoch, _stagedUploads[i].liveOffset, _stagedUploads[i].count);
+                    }
+#endif
+                    if (hasPreFlushed) _preFlushedUploads.Clear();
 #if UNITY_EDITOR
                     DebugMirrorApplyMatrixInitColorReset(_stagedUploads);
 #endif
@@ -1408,6 +1431,7 @@ namespace Fraxinus.GPUBatcher
             int totalSlots = _poolCapacity * k_poolSize;
             if (globalSlotIndex < 0 || globalSlotIndex >= totalSlots) return;
             if (_ptrSlotProtoIndex[globalSlotIndex] < 0) return; // slot not in use
+            ForgetUniformLodSlot(globalSlotIndex);
             _poolStagedFrame[globalSlotIndex / k_poolSize] = _renderCycleCounter;
             _poolRmwStagedFrame[globalSlotIndex / k_poolSize] = _renderCycleCounter;
 

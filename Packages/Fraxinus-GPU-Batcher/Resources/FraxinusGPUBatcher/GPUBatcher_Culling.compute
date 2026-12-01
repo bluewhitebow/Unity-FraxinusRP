@@ -15,6 +15,7 @@
 #pragma kernel ResetCullingState
 #pragma kernel CullChunks
 #pragma kernel CullInstances
+#pragma kernel CullInstancesToTexture CULL_VISIBILITY_TEXTURE
 #pragma kernel FinalizeDrawArgs
 
 #pragma multi_compile _ HZB_ENABLED
@@ -40,7 +41,12 @@ StructuredBuffer<ProtoCrossfadeState> _ProtoCrossfadeStates;
 
 // camera culling output
 RWStructuredBuffer<DrawBucket> _DrawBuckets;
+#if defined(CULL_VISIBILITY_TEXTURE)
+RWTexture2D<uint> _CullVisibilityTexture;
+uint _CullVisibilityWidthShift;
+#else
 RWByteAddressBuffer _VisibilityBuffer;
+#endif
 #if !defined(RAW_INDIRECT_ARGS)
 RWStructuredBuffer<uint> _IndirectArgs;
 #else
@@ -127,6 +133,7 @@ int _ShadowDrawCommandCount;
 float4 _FrustumPlanes[6];
 int _InstanceMultiplierShift; // 0 mono, 1 stereo single-pass instanced
 float _CrossFadeWidth;
+uint _MergeCameraFadeBuckets;
 
 // helper functions - frustum & culling tests
 
@@ -893,14 +900,20 @@ CameraCullResult CullCameraInstance(ChunkInfo chunk, uint localIdx)
     uint fadeState0 = lods.fading0 ? 1u : 0u;
     uint visIdx = (uint)globalIdx;
     uint bucketMask = GetBucketPctMask(SigPercentageFadeMask(sig), SigLodCount(sig));
+    // Each slot emits at most once per LOD/winding. On an indirect camera its original
+    // bucket can hold all stable and fading instances of this LOD together.
+    bool mergePrimary = _MergeCameraFadeBuckets != 0u && (bucketMask & (1u << (uint)lods.lod0)) == 0u;
+    if (mergePrimary) fadeState0 = 0u;
     r.bi0 = GetCameraBucketIndex(SigCameraBucketOffset(sig), lods.lod0, fadeState0, bucketMask);
-    r.vis0 = (lods.fading0 || lods.snorm0 != 0)
+    r.vis0 = (mergePrimary && !lods.fading0) ? PackVisibility(127, visIdx) :
+        (lods.fading0 || lods.snorm0 != 0)
         ? PackVisibility(lods.snorm0, visIdx)
         : (visIdx & 0x00FFFFFFu);
 
     if (lods.lod1 >= 0 && lods.lod1 < SigLodCount(sig))
     {
-        r.bi1 = GetCameraBucketIndex(SigCameraBucketOffset(sig), lods.lod1, 1u, bucketMask);
+        uint fadeState1 = _MergeCameraFadeBuckets != 0u && (bucketMask & (1u << (uint)lods.lod1)) == 0u ? 0u : 1u;
+        r.bi1 = GetCameraBucketIndex(SigCameraBucketOffset(sig), lods.lod1, fadeState1, bucketMask);
         r.vis1 = PackVisibility(lods.snorm1, visIdx);
     }
     return r;
@@ -927,8 +940,22 @@ bool HashInsert(uint bucketIndex, out uint outSlot, out uint outLocalOff)
     return false;
 }
 
+void StoreCameraVisibility(uint index, uint packed)
+{
+#if defined(CULL_VISIBILITY_TEXTURE)
+    uint mask = (1u << _CullVisibilityWidthShift) - 1u;
+    _CullVisibilityTexture[uint2(index & mask, index >> _CullVisibilityWidthShift)] = packed;
+#else
+    _VisibilityBuffer.Store(index * 4u, packed);
+#endif
+}
+
 [numthreads(THREADS_CULL_HEAVY,1,1)]
+#if defined(CULL_VISIBILITY_TEXTURE)
+void CullInstancesToTexture(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
+#else
 void CullInstances(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
+#endif
 {
     uint chunkIdx = _VisibleChunks[groupId.x];
     ChunkInfo chunk = _Chunks[chunkIdx];
@@ -980,7 +1007,7 @@ void CullInstances(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
             {
                 uint s0; InterlockedAdd(_DrawBuckets[bi0].instanceCount, 1, s0);
                 if (s0 < _DrawBuckets[bi0].maxSlots)
-                    _VisibilityBuffer.Store((_DrawBuckets[bi0].bufferOffset + s0) * 4, cr.vis0);
+                    StoreCameraVisibility(_DrawBuckets[bi0].bufferOffset + s0, cr.vis0);
             }
         }
 
@@ -1004,7 +1031,7 @@ void CullInstances(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
             {
                 uint s1; InterlockedAdd(_DrawBuckets[bi1].instanceCount, 1, s1);
                 if (s1 < _DrawBuckets[bi1].maxSlots)
-                    _VisibilityBuffer.Store((_DrawBuckets[bi1].bufferOffset + s1) * 4, cr.vis1);
+                    StoreCameraVisibility(_DrawBuckets[bi1].bufferOffset + s1, cr.vis1);
             }
         }
     }
@@ -1027,7 +1054,7 @@ void CullInstances(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID)
         uint bucketId = s_hashKeys[slot];
         uint globalOff = s_hashGlobalBase[slot] + emitOff[e];
         if (globalOff < _DrawBuckets[bucketId].maxSlots)
-            _VisibilityBuffer.Store((_DrawBuckets[bucketId].bufferOffset + globalOff) * 4, emitVis[e]);
+            StoreCameraVisibility(_DrawBuckets[bucketId].bufferOffset + globalOff, emitVis[e]);
     }
 }
 

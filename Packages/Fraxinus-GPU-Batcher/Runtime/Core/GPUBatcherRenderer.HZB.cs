@@ -178,14 +178,16 @@ namespace Fraxinus.GPUBatcher
             };
         }
 
-        internal void ExecuteGraphCulling(CommandBuffer command, int cameraId, bool skipHZBTextureBinding)
+        internal void ExecuteGraphCulling(CommandBuffer command, int cameraId, bool skipHZBTextureBinding,
+            RenderTargetIdentifier? visibilityTexture = null, int visibilityWidthShift = 0)
         {
-            ExecuteDeferredCulling(command, cameraId, skipHZBTextureBinding);
+            ExecuteDeferredCulling(command, cameraId, skipHZBTextureBinding, visibilityTexture, visibilityWidthShift);
         }
 
-        internal void ExecuteGraphHZBRetest(CommandBuffer command, int cameraId, bool skipHZBTextureBinding)
+        internal void ExecuteGraphHZBRetest(CommandBuffer command, int cameraId, bool skipHZBTextureBinding,
+            RenderTargetIdentifier? visibilityTexture = null, int visibilityWidthShift = 0)
         {
-            ExecuteDeferredCullingPhase1(command, cameraId, skipHZBTextureBinding);
+            ExecuteDeferredCullingPhase1(command, cameraId, skipHZBTextureBinding, visibilityTexture, visibilityWidthShift);
         }
 
         internal bool isGPUOcclusionEnabled => SystemInfo.supportsComputeShaders &&
@@ -205,7 +207,6 @@ namespace Fraxinus.GPUBatcher
         // expose for render graph TextureHandle binding
         internal ComputeShader cullingShaderRef => _cullingShader;
         internal int cullChunksKernelRef => _cullChunksKernel;
-        internal int cullInstancesKernelRef => _cullInstancesKernel;
         internal static int idHzbTextureRef => s_idHzbTexture;
         internal static int idHzbMipOutRef => s_idHzbMipOut;
         internal int hzbDownscaleTailKernel => _hzbDownscaleTailKernel;

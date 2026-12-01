@@ -1311,6 +1311,7 @@ namespace Fraxinus.GPUBatcher
             var localMatrices = new Matrix4x4[validRenderers.Count];
             var allMaterials = s_extractMaterials;
             allMaterials.Clear();
+            bool materialsMatchSubmeshes = true;
 
             shadowMode = ShadowCastingMode.Off;
             for (int r = 0; r < validRenderers.Count; r++)
@@ -1321,6 +1322,7 @@ namespace Fraxinus.GPUBatcher
 
                 // collect materials from each renderer in order
                 var mats = mr.sharedMaterials;
+                materialsMatchSubmeshes &= mats.Length == mf.sharedMesh.subMeshCount;
                 for (int m = 0; m < mats.Length; m++)
                     allMaterials.Add(mats[m]);
 
@@ -1333,25 +1335,19 @@ namespace Fraxinus.GPUBatcher
             }
 
             materials = allMaterials.ToArray();
+            bool mergeSubMeshes = materialsMatchSubmeshes && MeshCombineCache.CanMergeOpaqueSubmeshes(meshes, materials);
+            if (mergeSubMeshes) materials = new[] { materials[0] };
 
             if (combineCache != null)
             {
                 string debugName = $"{prefabName}_LOD{lodIndex}_Combined";
-                mesh = combineCache.GetOrCombine(meshes, localMatrices, debugName);
+                mesh = combineCache.GetOrCombine(meshes, localMatrices, debugName, mergeSubMeshes);
             }
             else
             {
                 // no cache available - create a one-off combined mesh
                 Debug.LogWarning($"GPUBatcherRenderer: Mesh combining for '{prefabName}' LOD{lodIndex} without cache (mesh will leak)");
-                var combines = new CombineInstance[validRenderers.Count];
-                for (int r = 0; r < validRenderers.Count; r++)
-                {
-                    combines[r].mesh = meshes[r];
-                    combines[r].transform = localMatrices[r];
-                    combines[r].subMeshIndex = 0;
-                }
-                mesh = new Mesh();
-                mesh.CombineMeshes(combines, mergeSubMeshes: false, useMatrices: true);
+                mesh = MeshCombineCache.CombineMeshesUnity(meshes, localMatrices, mergeSubMeshes);
                 mesh.name = $"{prefabName}_LOD{lodIndex}_Combined";
                 mesh.RecalculateBounds();
             }

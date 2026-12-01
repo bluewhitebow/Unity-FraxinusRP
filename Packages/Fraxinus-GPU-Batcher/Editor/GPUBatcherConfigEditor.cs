@@ -142,6 +142,23 @@ namespace Fraxinus.GPUBatcher.Editor
                 enterChildren = false;
                 if (prop.name == "m_Script") continue;
 
+                if (prop.name == nameof(GPUBatcherConfig.indirectBufferMode))
+                {
+                    if ((GPUBatcherBackendKind)configSO.FindProperty(nameof(GPUBatcherConfig.backend)).intValue ==
+                        GPUBatcherBackendKind.Indirect)
+                    {
+                        EditorGUILayout.PropertyField(prop);
+                        if (config == GPUBatcherConfig.instance)
+                        {
+                            EditorGUILayout.LabelField("Active Instance Buffer",
+                                GPUBatcherRenderer.activeIndirectBufferMode?.ToString() ?? "No active indirect renderer");
+                            if (!GPUBatcherRenderer.SupportsIndirectBufferMode((GPUBatcherBufferMode)prop.intValue))
+                                EditorGUILayout.HelpBox("The selected instance buffer mode is unavailable on this graphics device.", MessageType.Warning);
+                        }
+                    }
+                    continue;
+                }
+
                 if (prop.name == nameof(GPUBatcherConfig.backend))
                 {
                     EditorGUILayout.PropertyField(prop);
@@ -152,7 +169,8 @@ namespace Fraxinus.GPUBatcher.Editor
                         if (active == GPUBatcherBackendKind.Indirect && GPUBatcherRenderer.initializedRenderer is { } renderer)
                         {
                             var viewCounts = $"Game {renderer.lastGameIndirectDraws}   /   Scene {renderer.lastSceneIndirectDraws}";
-                            EditorGUILayout.LabelField("Last Indirect Draw Calls", viewCounts);
+                            EditorGUILayout.LabelField(new GUIContent("Last Indirect Draw Calls",
+                                "Color pass commands submitted by the last Game and Scene views. UBO totals include reserved pages with zero visible instances."), new GUIContent(viewCounts));
                             EditorGUILayout.LabelField("Last Main Camera Occlusion", renderer.GetLastHZBCull(Camera.main));
                         }
                         if (UnityEngine.FrameDebugger.enabled)

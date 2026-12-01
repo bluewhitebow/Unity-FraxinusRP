@@ -249,8 +249,10 @@ namespace Fraxinus.GPUBatcher.Integration
                 sourceTextureArray: sourceArray, atlas: prepared.atlas);
             if (retest)
             {
-                batcher.GetIndirectCullHandles(camera.camera, out var args, out var visibility);
-                GPUBatcherRenderGraphPasses.RecordHZBCullPass(graph, batcher, "FraxinusGPUBatcher.HZBRetest", cameraId, args, visibility, prepared.atlas);
+                batcher.GetIndirectCullHandles(camera.camera, out var args, out var visibility, out var visibilityAtlas, out int widthShift);
+                GPUBatcherRenderGraphPasses.RecordHZBCullPass(graph, batcher, "FraxinusGPUBatcher.HZBRetest", cameraId,
+                    args, visibility, prepared.atlas, visibilityAtlas, widthShift);
+                batcher.InvalidateVertexInputs(camera.camera);
             }
         }
     }

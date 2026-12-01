@@ -11,6 +11,9 @@ exits after checking GameObject and Terrain ownership. Both write results under 
 & $editor -batchmode -force-d3d11 -projectPath $project -executeMethod DuckovIndirectPlaySmoke.Run -logFile "$project/ownership-check.log"
 & $editor -batchmode -force-d3d11 -projectPath $project -executeMethod DuckovTerrainIndirectSwitch.Run -logFile "$project/terrain-switch.log"
 & $editor -batchmode -force-d3d11 -projectPath $project -executeMethod DuckovIndirectHZBProof.Run -logFile "$project/indirect-hzb.log"
+& $editor -batchmode -force-d3d11 -projectPath $project -executeMethod DuckovIndirectHZBProof.RunTexture -logFile "$project/texture-hzb.log"
+& $editor -batchmode -force-d3d11 -projectPath $project -executeMethod DuckovMatrixAtlasProof.Run -quit -logFile "$project/matrix-atlas.log"
+& $editor -batchmode -force-d3d11 -projectPath $project -executeMethod DuckovUniformPageProof.Run -quit -logFile "$project/uniform-pages.log"
 ```
 
 On Tuanjie 1.11.2 with Direct3D 11, each backend produced one active draw and four visible
@@ -34,3 +37,12 @@ On Tuanjie 1.11.2 (D3D11), the recorded probe counts for the first frame, steady
 wall removal and the following frame were 16 / 4 / 4 / 16 in history mode and
 4 / 4 / 16 / 16 with retest. Each HZB frame advanced that camera's atlas build version once.
 Both cameras started with 16 and converged to four on their own history.
+The Texture entry point checks the exact set of probe slots in the raster texture
+after history culling and after a current-frame retest. On the buffer-copy fallback
+it also compares each visible texture entry with the cull buffer.
+
+The uniform-page check renders the same pattern through the vertex storage-buffer and
+uniform-buffer paths on either side of the 240- and 992-instance page boundaries. It reads each indexed draw's
+five argument words, verifies individual grid cells, and compares the colour outputs.
+It also exercises two submesh materials sharing packed transforms, current-depth retest
+and wall removal. See `SmokeResults/UniformPages/results.txt` and the captured PNGs.

@@ -33,12 +33,25 @@ the reference workflow.
 
 Camera and shadow draw descriptors are translated to each engine's native BRG command layout.
 Check `GPUBatcherRenderer.canSubmitDraws` before acquiring the renderer or registering instances.
-The BRG backend requires compute shaders, GPU instancing, indirect arguments and raw BRG buffers. The experimental Indirect backend uses ordinary raw graphics buffers in the vertex shader.
+The BRG backend requires compute shaders, GPU instancing, indirect arguments and raw BRG buffers.
 
 ## Experimental Indirect backend
 
 Open the Terrain Demo and select **Indirect** under
 **Project Settings > Graphics > Fraxinus GPU Batcher > Drawing backend**.
+**Active Instance Buffer** shows how the current indirect vertex shader reads instance data.
+
+| Instance Buffer Mode | Vertex input and draw capacity |
+| --- | --- |
+| Auto | Selects SSBO on D3D11 and other supported devices with two vertex storage inputs. GLES with fewer than two inputs uses Texture when the required formats and kernels are available. Unsupported devices keep native foliage. |
+| SSBO | Reads the shared matrix pool and per-view visible indices from raw buffers. Lit passes load the three object-to-world vectors once for both position and normal. The GPU sets the instance count for each mesh/material/submesh/LOD command. |
+| Texture | Uses the same commands and GPU-written counts. The shared RGBA32F texture stores a 48-byte object-to-world transform per pool slot. Lit passes reuse that transform for position and normal. Transform updates refresh affected 128-slot tiles. Initial allocation, resizing, origin shifts and large updates use a full copy. Camera culling writes visible indices directly into a per-view R32UInt texture, including during an HZB retest. The buffer-copy path handles devices without the direct-write kernel and views that need the raw visibility buffer. |
+| UBO | Gathers visible transforms into constant-buffer pages. Each instance uses a 48-byte affine transform and one signed fade byte. A page holds 992 instances (48,608 bytes) or 240 instances (11,760 bytes), depending on the device limit. The renderer caches range bindings and submits pages up to the current view's conservative instance bound. GPU culling can still leave a submitted page empty. |
+
+The Windows Terrain Demo player can cycle through the supported modes. Its **Batcher 颜色提交** counter uses the same unit on Windows and Android: indirect commands issued by the most recent Game camera color pass, including zero-instance commands. **整帧 DC（均值）** shows Unity's separately sampled frame counter.
+Across all three Indirect modes the camera groups fully visible and fading instances of a given mesh LOD in the same draw bucket. UBO pages share this grouping.
+For a homogeneous hard-LOD chunk with verified position and scale bounds, UBO skips pages for LODs the camera cannot select. A transform edit invalidates those bounds until the chunk is rewritten. Animated crossfades use the full per-prototype bound.
+The fragment shader reads the signed fade per instance, so both LODs still draw during a transition.
 **Active Backend** shows which renderer is running. In Edit Mode, **Last Indirect Draw Calls**
 shows the last submission count for the main Game View and shaded Scene View.
 In Play Mode the demo panel shows how many

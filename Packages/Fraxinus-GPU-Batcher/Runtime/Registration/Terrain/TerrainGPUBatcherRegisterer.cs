@@ -53,7 +53,8 @@ namespace Fraxinus.GPUBatcher
         [NonSerialized] private int[] _usedIndirectDetailLayers;
         public bool hasUnsupportedTerrainContent
         {
-            get { ObserveBackend(); return !string.IsNullOrEmpty(_indirectFailure); }
+            get { ObserveBackend(); return !string.IsNullOrEmpty(_indirectFailure) ||
+                (GPUBatcherRenderer.selectedBackend == GPUBatcherBackendKind.Indirect && GPUBatcherRenderer.indirectVertexInputFailure != null); }
         }
         public string terrainBatchingFailureReason
         {
@@ -61,6 +62,7 @@ namespace Fraxinus.GPUBatcher
             {
                 ObserveBackend();
                 if (GPUBatcherRenderer.selectedBackend != GPUBatcherBackendKind.Indirect) return null;
+                if (GPUBatcherRenderer.indirectVertexInputFailure != null) return GPUBatcherRenderer.indirectVertexInputFailure;
                 if (!string.IsNullOrEmpty(_indirectFailure)) return _indirectFailure;
 #if UNITY_EDITOR
                 if (!Application.isPlaying && !CanPreviewEditorTerrain())

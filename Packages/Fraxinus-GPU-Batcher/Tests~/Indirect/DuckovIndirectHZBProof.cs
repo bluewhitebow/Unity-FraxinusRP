@@ -28,13 +28,18 @@ public static class DuckovIndirectHZBProof
     static MeshRenderer wall;
     static object capturedFrame;
     static int warmup;
+    static readonly int[] probeSlots = new int[Total];
 
     static DuckovIndirectHZBProof() => EditorApplication.update += Tick;
 
-    public static void Run()
+    public static void Run() => Start(GPUBatcherBufferMode.Auto);
+    public static void RunTexture() => Start(GPUBatcherBufferMode.Texture);
+
+    static void Start(GPUBatcherBufferMode mode)
     {
         var config = GPUBatcherConfig.instance;
         config.backend = GPUBatcherBackendKind.Indirect;
+        config.indirectBufferMode = mode;
         config.useBakedOcclusionCulling = false;
         config.SetGPUOcclusionCulling(false);
         config.useHZBRetestPass = false;
@@ -120,7 +125,14 @@ public static class DuckovIndirectHZBProof
                 instances[i] = new InstanceData { signatureIndex = proto, position = position, rotation = quaternion.identity,
                     scale = new float3(1), color = new Color32(255, 255, 255, 255) };
             }
-            renderer.WriteChunk(renderer.AllocateChunk(), instances, new Bounds(new Vector3(488, 14, -141), new Vector3(25, 13, 54)), 500, 500);
+            int chunk = renderer.AllocateChunk();
+            renderer.WriteChunk(chunk, instances, new Bounds(new Vector3(488, 14, -141), new Vector3(25, 13, 54)), 500, 500);
+            var poolRefs = (NativeArray<int>)Field(renderer, "_chunkPools");
+            int refsPerChunk = (int)Field(renderer, "_maxPoolRefsPerChunk");
+            int poolSize = (int)typeof(GPUBatcherRenderer).GetField("k_poolSize",
+                BindingFlags.Static | BindingFlags.NonPublic).GetRawConstantValue();
+            for (int i = 0; i < Total; ++i)
+                probeSlots[i] = poolRefs[chunk * refsPerChunk + i / poolSize] * poolSize + i % poolSize;
         }
         finally { instances.Dispose(); }
     }
@@ -244,11 +256,15 @@ public static class DuckovIndirectHZBProof
         var args = (GraphicsBuffer)Field(view, "indirectArgsBuffer");
         var words = new uint[args.count];
         args.GetData(words);
+        var draws = (IList)Field(capturedFrame, "draws");
+        if (GPUBatcherRenderer.activeIndirectBufferMode == GPUBatcherBufferMode.Texture)
+            CheckVisibleTexture(draws, words, (bool)Field(capturedFrame, "directVisibility") ? null :
+                (GraphicsBuffer)Field(view, "visibilityBuffer"), label);
         var state = StateForCamera();
         var atlas = renderer.GetCameraHZBAtlas(camera);
         var sample = new Sample { atlasWidth = atlas ? atlas.width : 0, builds = BuildVersion(state) - before,
             cull = state == null ? "Off" : Field(state, "lastCull").ToString() };
-        foreach (var draw in (IList)Field(capturedFrame, "draws"))
+        foreach (var draw in draws)
         {
             int word = (int)Field(draw, "argsOffsetBytes") / sizeof(uint);
             if (words[word] == 0) continue;
@@ -262,6 +278,36 @@ public static class DuckovIndirectHZBProof
         File.AppendAllText(Path.Combine(Results, "results.txt"), result + Environment.NewLine);
         Debug.Log("HZB_PROOF_VIEW " + result);
         return sample;
+    }
+
+    // A retest can update the argument counts while raster still sees stale visibility texels.
+    static void CheckVisibleTexture(IList draws, uint[] words, GraphicsBuffer source, string label)
+    {
+        var block = (MaterialPropertyBlock)Field(draws[0], "properties");
+        var read = AsyncGPUReadback.Request(block.GetTexture("_FraxinusIndirectVisibilityAtlas"), 0);
+        read.WaitForCompletion();
+        Check(!read.hasError, label + " failed to read visibility texture");
+        var texels = read.GetData<uint>();
+        uint[] visible = source != null ? new uint[source.count] : null;
+        if (visible != null) source.GetData(visible);
+        foreach (var draw in draws)
+        {
+            int first = (int)Field(draw, "visibleBase");
+            int count = (int)words[(int)Field(draw, "argsOffsetBytes") / sizeof(uint) + 1];
+            bool probes = ((Material)Field(draw, "material")).name.StartsWith(ProbeName, StringComparison.Ordinal);
+            int mask = 0;
+            for (int i = first; i < first + count; ++i)
+            {
+                if (visible != null && visible[i] != texels[i]) throw new InvalidOperationException(label + " mismatched visibility texel " + i);
+                if (!probes) continue;
+                int index = Array.IndexOf(probeSlots, (int)(texels[i] & 0x00ffffffu));
+                Check(index >= 0 && (mask & (1 << index)) == 0, label + " invalid or duplicate probe in the raster texture");
+                mask |= 1 << index;
+            }
+            if (probes && (count == Total || count == Front))
+                Check(mask == (count == Total ? (1 << Total) - 1 : ((1 << Front) - 1) << Behind),
+                    label + " texture contains the wrong probes after culling");
+        }
     }
 
     static void Check(bool value, string message)

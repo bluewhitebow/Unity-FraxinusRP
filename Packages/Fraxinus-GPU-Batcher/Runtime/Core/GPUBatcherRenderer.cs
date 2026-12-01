@@ -75,24 +75,74 @@ namespace Fraxinus.GPUBatcher
 
         private GPUBatcherBackendKind _backend;
         private bool usesIndirectBackend => _backend == GPUBatcherBackendKind.Indirect;
+        private GPUBatcherBufferMode _vertexMode;
+        private bool _usesUniformPages => _vertexMode == GPUBatcherBufferMode.UBO;
+        private bool _usesVertexTextures => _vertexMode == GPUBatcherBufferMode.Texture;
+        private string _indirectVertexInputFailure;
+        public static bool usesUniformPages => activeBackend == GPUBatcherBackendKind.Indirect && s_instance._usesUniformPages;
+        internal static string indirectVertexInputFailure => s_instance?._indirectVertexInputFailure;
+        public static GPUBatcherBufferMode? activeIndirectBufferMode =>
+            activeBackend == GPUBatcherBackendKind.Indirect
+                ? s_instance._vertexMode
+                : (GPUBatcherBufferMode?)null;
 
-        private static bool SupportsBackend(GPUBatcherBackendKind kind)
+        internal static bool TryResolveIndirectBufferMode(GPUBatcherBufferMode requested, bool isGles,
+            int vertexInputs, bool uniformSupported, bool texturesSupported, out GPUBatcherBufferMode resolved)
         {
-            // CullInstances binds chunks, visible chunk IDs, pool refs, instances, signatures,
-            // two fade buffers, draw buckets and visibility. GLES 3.1 only guarantees four SSBOs.
-            if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.OpenGLES3 &&
-                SystemInfo.maxComputeBufferInputsCompute < 9)
-                return false;
-            if (kind == GPUBatcherBackendKind.BRG) return Rendering.BRGIndirectSubmission.isAvailable;
+            resolved = requested == GPUBatcherBufferMode.Auto
+                ? (isGles && vertexInputs < 2 ? GPUBatcherBufferMode.Texture : GPUBatcherBufferMode.SSBO)
+                : requested;
+            return resolved switch
+            {
+                GPUBatcherBufferMode.SSBO => vertexInputs >= 2,
+                GPUBatcherBufferMode.UBO => uniformSupported,
+                GPUBatcherBufferMode.Texture => texturesSupported,
+                _ => false
+            };
+        }
+
+        private static bool ResolveOnDevice(GPUBatcherBufferMode requested, out GPUBatcherBufferMode resolved)
+        {
+            bool isGles = SystemInfo.graphicsDeviceType == GraphicsDeviceType.OpenGLES3;
+            int vertexInputs = SystemInfo.maxComputeBufferInputsVertex;
+            bool hasPages = false, hasTextures = false;
 #if FRAXINUS_RP && (UNITY_6000_0_OR_NEWER || TUANJIE_1_8_OR_NEWER)
-            return kind == GPUBatcherBackendKind.Indirect &&
-                GraphicsSettings.currentRenderPipeline is FraxinusEngine.Rendering.Ultra.UltraRenderPipelineAsset &&
+            if (requested == GPUBatcherBufferMode.UBO)
+                hasPages = Backends.Indirect.IndirectUniformPages.IsSupported(out _);
+            if (requested == GPUBatcherBufferMode.Texture ||
+                (requested == GPUBatcherBufferMode.Auto && isGles && vertexInputs < 2))
+                hasTextures = Backends.Indirect.IndirectVertexTextures.IsSupported(out _);
+#endif
+            return TryResolveIndirectBufferMode(requested, isGles, vertexInputs, hasPages, hasTextures, out resolved);
+        }
+
+        public static bool SupportsIndirectBufferMode(GPUBatcherBufferMode mode) =>
+            SupportsIndirectDevice() && ResolveOnDevice(mode, out _);
+
+        internal static bool NeedsIndirectModeChange(GPUBatcherBufferMode mode) =>
+            ResolveOnDevice(mode, out var requested) && activeIndirectBufferMode != requested;
+
+        private static bool SupportsIndirectDevice()
+        {
+#if FRAXINUS_RP && (UNITY_6000_0_OR_NEWER || TUANJIE_1_8_OR_NEWER)
+            return GraphicsSettings.currentRenderPipeline is FraxinusEngine.Rendering.Ultra.UltraRenderPipelineAsset &&
                 SystemInfo.graphicsDeviceType != GraphicsDeviceType.Null && SystemInfo.supportsComputeShaders &&
                 SystemInfo.supportsInstancing && SystemInfo.supportsIndirectArgumentsBuffer &&
-                SystemInfo.maxComputeBufferInputsVertex >= 2;
+                (SystemInfo.graphicsDeviceType != GraphicsDeviceType.OpenGLES3 || SystemInfo.maxComputeBufferInputsCompute >= 9);
 #else
             return false;
 #endif
+        }
+
+        private static bool SupportsBackend(GPUBatcherBackendKind kind)
+        {
+            if (kind == GPUBatcherBackendKind.BRG)
+                return (SystemInfo.graphicsDeviceType != GraphicsDeviceType.OpenGLES3 ||
+                        SystemInfo.maxComputeBufferInputsCompute >= 9) && Rendering.BRGIndirectSubmission.isAvailable;
+            // While an Inspector change is pending, queries about the live renderer must still
+            // use its current capabilities (e.g. when unregistering source renderers).
+            var mode = activeIndirectBufferMode ?? GPUBatcherConfig.instance?.indirectBufferMode ?? GPUBatcherBufferMode.Auto;
+            return kind == GPUBatcherBackendKind.Indirect && SupportsIndirectBufferMode(mode);
         }
 
         public static void Shutdown()
@@ -303,6 +353,8 @@ namespace Fraxinus.GPUBatcher
 
             _backend = _config.backend;
             if (!SupportsBackend(_backend)) return;
+            if (usesIndirectBackend && !ResolveOnDevice(_config.indirectBufferMode, out _vertexMode)) return;
+            _indirectVertexInputFailure = null;
             _config.ResolvePlayerComputeShaders();
             _cullingShader = _config.cullingShader;
             _uploadShader = _config.uploadShader;
@@ -332,6 +384,9 @@ namespace Fraxinus.GPUBatcher
                 // chunk kernels
                 _cullChunksKernel = FindKernelSafe(_cullingShader, "CullChunks");
                 _cullInstancesKernel = FindKernelSafe(_cullingShader, "CullInstances");
+                _cullInstancesToTextureKernel = FindKernelSafe(_cullingShader, "CullInstancesToTexture");
+                if (_cullInstancesToTextureKernel >= 0 && !_cullingShader.IsSupported(_cullInstancesToTextureKernel))
+                    _cullInstancesToTextureKernel = -1;
                 _cullChunksShadowKernel = FindKernelSafe(_cullingShader, "CullChunksShadow");
                 _cullInstancesShadowKernel = FindKernelSafe(_cullingShader, "CullInstancesShadow");
 
@@ -490,6 +545,13 @@ namespace Fraxinus.GPUBatcher
         // Scene and game views can invoke this at different times in the same frame.
         private void SystemUpdate()
         {
+            if (_indirectVertexInputFailure != null)
+            {
+                // Vertex input allocation can fail after a streaming upload. Return claimed sources
+                // between renders, when the preceding camera graph has released its inputs.
+                if (_registrations.Count > 0) ShutdownAllRegistrations();
+                return;
+            }
 #if UNITY_EDITOR
             float now = Time.realtimeSinceStartup;
             float deltaTime = now - _lastRenderCycleTime;
@@ -927,8 +989,10 @@ namespace Fraxinus.GPUBatcher
 
         private void Cleanup()
         {
+            lastGameIndirectDraws = 0;
 #if UNITY_EDITOR
-            lastGameIndirectDraws = lastSceneIndirectDraws = 0;
+            _loggedFirstIndirectSubmission = false;
+            lastSceneIndirectDraws = 0;
 #endif
             _chunkSystemInitialized = false;
             _crossfadeTimeScale = 1f;
@@ -1188,6 +1252,7 @@ namespace Fraxinus.GPUBatcher
                 return;
 
             // signature buffer must exist before FlushStagedUploads can compute matrices
+            _uniformLodChunks?.Clear();
             if (_gpuSignatureBuffer == null && _renderSignatures.Count > 0)
             {
                 CachePrototypeBounds();
@@ -1210,6 +1275,10 @@ namespace Fraxinus.GPUBatcher
                 _uploadShader.SetBuffer(_shiftAllInstancesKernel, s_idCopyDst, _matrixBuffer);
 
                 DispatchSafe(_uploadShader, _shiftAllInstancesKernel, UploadGroupCount(totalSlots));
+                ++_matrixAtlasEpoch;
+#if FRAXINUS_RP && (UNITY_6000_0_OR_NEWER || TUANJIE_1_8_OR_NEWER)
+                _indirectMatrixAtlas?.MarkAll(_matrixAtlasEpoch);
+#endif
             }
 
             // shift chunk bounds

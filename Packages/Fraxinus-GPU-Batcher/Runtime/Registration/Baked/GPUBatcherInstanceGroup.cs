@@ -225,8 +225,7 @@ namespace Fraxinus.GPUBatcher
             for (int i = 0; i < n; i++)
             {
                 var lod = b.lods[i];
-                proto.lodMeshes[i] = ResolveLodMesh(lod, cache, index, i);
-                proto.lodMaterials[i] = lod.materials;
+                proto.lodMeshes[i] = ResolveLodMesh(lod, cache, index, i, out proto.lodMaterials[i]);
                 proto.lodScreenSizes[i] = lod.screenSize;
                 proto.lodFadeTransitionWidths[i] = lod.fadeWidth;
                 proto.lodShadowCastingModes[i] = lod.shadowMode;
@@ -259,8 +258,10 @@ namespace Fraxinus.GPUBatcher
             };
         }
 
-        Mesh ResolveLodMesh(BakedLod lod, MeshCombineCache cache, int protoIndex, int lodIndex)
+        Mesh ResolveLodMesh(BakedLod lod, MeshCombineCache cache, int protoIndex, int lodIndex,
+            out Material[] materials)
         {
+            materials = lod.materials;
             if (lod.directMesh != null) return lod.directMesh;
             if (lod.sourceMeshes == null || lod.sourceMeshes.Length == 0) return null;
 
@@ -269,18 +270,13 @@ namespace Fraxinus.GPUBatcher
                 return lod.sourceMeshes[0];
 
             string debugName = $"{name}_proto{protoIndex}_LOD{lodIndex}_Combined";
+            bool mergeSubMeshes = MeshCombineCache.CanMergeOpaqueSubmeshes(lod.sourceMeshes, materials);
+            if (mergeSubMeshes) materials = new[] { materials[0] };
             if (cache != null)
-                return cache.GetOrCombine(lod.sourceMeshes, lod.sourceMatrices, debugName);
+                return cache.GetOrCombine(lod.sourceMeshes, lod.sourceMatrices, debugName, mergeSubMeshes);
 
-            var combines = new CombineInstance[lod.sourceMeshes.Length];
-            for (int r = 0; r < combines.Length; r++)
-            {
-                combines[r].mesh = lod.sourceMeshes[r];
-                combines[r].transform = lod.sourceMatrices[r];
-                combines[r].subMeshIndex = 0;
-            }
-            var mesh = new Mesh { name = debugName };
-            mesh.CombineMeshes(combines, mergeSubMeshes: false, useMatrices: true);
+            var mesh = MeshCombineCache.CombineMeshesUnity(lod.sourceMeshes, lod.sourceMatrices, mergeSubMeshes);
+            mesh.name = debugName;
             mesh.RecalculateBounds();
             return mesh;
         }

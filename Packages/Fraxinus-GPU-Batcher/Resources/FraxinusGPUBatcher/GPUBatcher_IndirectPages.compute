@@ -1,0 +1,91 @@
+#pragma kernel GatherPages
+#pragma kernel GatherPagesRawArgs FRAXINUS_RAW_PAGE_ARGS
+#include "Packages/com.bluewhitebow.fraxinus-gpu-batcher/Shaders/Indirect/IndirectPageLayout.hlsl"
+
+// x: source args byte offset, y: base visible slot, z: page in batch.
+// w: destination byte offset. Bit 31 marks a submesh sharing another descriptor's matrix page.
+StructuredBuffer<uint4> _PageDescriptors;
+ByteAddressBuffer _PageVisibility;
+ByteAddressBuffer _PageMatrixPool;
+RWByteAddressBuffer _PagePackedData;
+#ifdef FRAXINUS_RAW_PAGE_ARGS
+ByteAddressBuffer _PageSourceArgs;
+RWByteAddressBuffer _PageDrawArgs;
+#else
+StructuredBuffer<uint> _PageSourceArgs;
+RWStructuredBuffer<uint> _PageDrawArgs;
+#endif
+uint _PageCount;
+uint _PageDescriptorBase;
+uint _PageInstancesPerPage;
+
+uint SourceArg(uint byteOffset)
+{
+#ifdef FRAXINUS_RAW_PAGE_ARGS
+    return _PageSourceArgs.Load(byteOffset);
+#else
+    return _PageSourceArgs[byteOffset / 4u];
+#endif
+}
+
+void SetArg(uint word, uint value)
+{
+#ifdef FRAXINUS_RAW_PAGE_ARGS
+    _PageDrawArgs.Store(word * 4u, value);
+#else
+    _PageDrawArgs[word] = value;
+#endif
+}
+
+void GatherPage(uint3 group, uint lane)
+{
+    uint groupInBank = group.x + group.y * 65535u;
+    if (groupInBank >= _PageCount) return;
+    uint page = _PageDescriptorBase + groupInBank;
+
+    uint4 desc = _PageDescriptors[page];
+    uint totalVisible = SourceArg(desc.x + 4u);
+    uint first = desc.z * _PageInstancesPerPage;
+    uint count = totalVisible > first ? min(totalVisible - first, _PageInstancesPerPage) : 0u;
+    if (lane == 0u)
+    {
+        uint command = page * 5u;
+        SetArg(command, SourceArg(desc.x));
+        SetArg(command + 1u, count);
+        SetArg(command + 2u, SourceArg(desc.x + 8u));
+        SetArg(command + 3u, SourceArg(desc.x + 12u));
+        SetArg(command + 4u, 0u);
+    }
+    if ((desc.w & 0x80000000u) != 0u) return;
+    // One thread owns the complete output uint for four neighboring fades. Each visible
+    // entry is read once and no atomics or group barriers are required, including at a partial tail.
+    for (uint firstInWord = lane * 4u; firstInWord < count; firstInWord += FRAXINUS_GATHER_THREADS * 4u)
+    {
+        uint fades = 0u;
+        [unroll] for (uint i = 0u; i < 4u; i++)
+        {
+            uint offset = firstInWord + i;
+            if (offset >= count) break;
+            uint packed = _PageVisibility.Load((desc.y + first + offset) * 4u);
+            uint src = (packed & 0x00ffffffu) * 48u;
+            uint dst = desc.w + offset * 48u;
+            _PagePackedData.Store4(dst,       _PageMatrixPool.Load4(src));
+            _PagePackedData.Store4(dst + 16u, _PageMatrixPool.Load4(src + 16u));
+            _PagePackedData.Store4(dst + 32u, _PageMatrixPool.Load4(src + 32u));
+            fades |= (packed >> 24u) << (i * 8u);
+        }
+        _PagePackedData.Store(desc.w + _PageInstancesPerPage * 48u + firstInWord, fades);
+    }
+}
+
+[numthreads(FRAXINUS_GATHER_THREADS, 1, 1)]
+void GatherPages(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    GatherPage(group, lane);
+}
+
+[numthreads(FRAXINUS_GATHER_THREADS, 1, 1)]
+void GatherPagesRawArgs(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    GatherPage(group, lane);
+}

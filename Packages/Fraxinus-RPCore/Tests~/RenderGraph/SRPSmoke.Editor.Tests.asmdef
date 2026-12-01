@@ -1,0 +1,6 @@
+{
+    "name": "SRPSmoke.Editor.Tests",
+    "references": ["Unity.RenderPipelines.Core.Runtime", "Unity.Collections"],
+    "includePlatforms": ["Editor"],
+    "autoReferenced": false
+}

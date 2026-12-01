@@ -364,6 +364,16 @@ namespace Fraxinus.GPUBatcher
                 {
                     lod.sourceMeshes = raw[i].meshes;
                     lod.sourceMatrices = raw[i].matrices;
+                    // Expand recreates each source renderer. Store a slot per source submesh even
+                    // when a uniform opaque material allowed the transient combined mesh to use one.
+                    if (lod.materials?.Length == 1 && mesh && mesh.subMeshCount == 1 && lod.sourceMeshes.Length > 1)
+                    {
+                        int count = 0;
+                        foreach (var part in lod.sourceMeshes) count += part.subMeshCount;
+                        var expanded = new Material[count];
+                        System.Array.Fill(expanded, lod.materials[0]);
+                        lod.materials = expanded;
+                    }
                 }
                 b.lods[i] = lod;
             }

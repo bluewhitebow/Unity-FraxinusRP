@@ -101,6 +101,10 @@ namespace Fraxinus.GPUBatcher
 
         private bool _firstUpdate = true;
         private bool _detailsInitialized;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        internal int skippedQueuedDetailChunks { get; private set; }
+        internal long discardedDetailInstances { get; private set; }
+#endif
 
         // static comparer boxed once at class init
         private static readonly IComparer<(Vector2Int coord, float distSq)> s_chunkDistanceComparer = new ChunkDistanceComparer();
@@ -488,7 +492,7 @@ namespace Fraxinus.GPUBatcher
                         _unloadQueueSet.Add(chunkCoord);
                     }
                 }
-                ProcessPatchQueues();
+                ProcessPatchQueues(cameraPositions: positions);
 #if DEBUG
                 s_markerUpdate.End();
 #endif
@@ -496,7 +500,7 @@ namespace Fraxinus.GPUBatcher
             }
 
             UpdateTargetChunks(positions);
-            ProcessPatchQueues();
+            ProcessPatchQueues(cameraPositions: positions);
             _firstUpdate = false;
 
 #if DEBUG
@@ -622,7 +626,35 @@ namespace Fraxinus.GPUBatcher
             }
         }
 
-        private void ProcessPatchQueues(bool resetFrameBudget = true)
+        // Extraction jobs span frames. A camera can move past a queued chunk before it is
+        // scheduled, or before its results are published. Keep the existing unload margin.
+        private bool OutsideStreamingRange(Vector2Int coord, NativeList<float3> positions, float keepDistanceSq)
+        {
+            if (!positions.IsCreated) return false;
+            for (int i = 0; i < positions.Length; i++)
+                if (ChunkEdgeDistanceSq(coord, positions[i]) <= keepDistanceSq) return false;
+            return positions.Length > 0;
+        }
+
+        private bool PublishStreamingJob(PendingPatchJob pending, NativeList<float3> positions, float keepDistanceSq)
+        {
+            pending.handle.Complete();
+            if (!OutsideStreamingRange(pending.coord, positions, keepDistanceSq))
+            {
+                CompleteChunkJob(pending);
+                return true;
+            }
+
+            _pendingCoords.Remove(pending.coord);
+            _activeChunksSet.Remove(pending.coord);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            discardedDetailInstances += pending.instances.Length;
+#endif
+            ReleaseJobBuffers(pending);
+            return false;
+        }
+
+        private void ProcessPatchQueues(bool resetFrameBudget = true, NativeList<float3> cameraPositions = default)
         {
 #if DEBUG
             s_markerProcessQueues.Begin();
@@ -632,6 +664,9 @@ namespace Fraxinus.GPUBatcher
             int extracted = 0;
             int queued = 0;
             var config = GPUBatcherConfig.instance;
+            if (!_runningIndirect || !Application.isPlaying) cameraPositions = default;
+            float keepDistance = _detailDistance + config.terrainDetailUnloadHysteresis;
+            float keepDistanceSq = keepDistance * keepDistance;
 
             bool forceCompleteAll = _firstUpdate && config.terrainSkipThrottleOnStart;
             int extractLimit = forceCompleteAll ? int.MaxValue : s_extractBudget;
@@ -670,14 +705,16 @@ namespace Fraxinus.GPUBatcher
 #endif
             for (int i = _pendingJobs.Count - 1; i >= 0; i--)
             {
+                // Several terrains share this frame's budget. A previous tile may have
+                // consumed the last slot before this registerer gets its callback.
+                if (cameraPositions.IsCreated && !forceCompleteAll && !config.terrainCompleteJobsSameFrame &&
+                    extracted >= extractLimit) break;
                 var pending = _pendingJobs[i];
                 if (!pending.handle.IsCompleted && !forceCompleteAll) continue;
 
-                pending.handle.Complete();
-                CompleteChunkJob(pending);
+                if (PublishStreamingJob(pending, cameraPositions, keepDistanceSq)) extracted++;
                 _pendingJobs.RemoveAt(i);
                 s_pendingJobCount--;
-                extracted++;
 
                 if (!forceCompleteAll && extracted >= extractLimit) break;
             }
@@ -698,6 +735,14 @@ namespace Fraxinus.GPUBatcher
                 _extractQueueSet.Remove(chunkCoord);
                 if (_loadedDetailChunks.Contains(chunkCoord) || _pendingCoords.Contains(chunkCoord))
                     continue;
+                if (OutsideStreamingRange(chunkCoord, cameraPositions, keepDistanceSq))
+                {
+                    _activeChunksSet.Remove(chunkCoord);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+                    skippedQueuedDetailChunks++;
+#endif
+                    continue;
+                }
 
                 if (useJobPath)
                 {
@@ -722,9 +767,7 @@ namespace Fraxinus.GPUBatcher
             {
                 for (int i = _pendingJobs.Count - 1; i >= 0; i--)
                 {
-                    _pendingJobs[i].handle.Complete();
-                    CompleteChunkJob(_pendingJobs[i]);
-                    extracted++;
+                    if (PublishStreamingJob(_pendingJobs[i], cameraPositions, keepDistanceSq)) extracted++;
                 }
                 s_pendingJobCount -= _pendingJobs.Count;
                 _pendingJobs.Clear();

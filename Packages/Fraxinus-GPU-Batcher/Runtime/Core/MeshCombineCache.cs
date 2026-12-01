@@ -6,7 +6,7 @@ using UnityEngine.Rendering;
 
 namespace Fraxinus.GPUBatcher
 {
-    /// <summary>caches runtime-combined meshes keyed by source mesh IDs + local transforms.</summary>
+    /// <summary>Caches runtime-combined meshes by source meshes, transforms and submesh layout.</summary>
     internal class MeshCombineCache
     {
         class Entry
@@ -22,9 +22,10 @@ namespace Fraxinus.GPUBatcher
 
         public int count => _cache.Count;
 
-        public Mesh GetOrCombine(Mesh[] meshes, Matrix4x4[] localMatrices, string debugName = null)
+        public Mesh GetOrCombine(Mesh[] meshes, Matrix4x4[] localMatrices, string debugName = null,
+            bool mergeSubMeshes = false)
         {
-            long key = ComputeKey(meshes, localMatrices);
+            long key = ComputeKey(meshes, localMatrices, mergeSubMeshes);
 
             if (_cache.TryGetValue(key, out var entry))
             {
@@ -38,7 +39,7 @@ namespace Fraxinus.GPUBatcher
                 _cache.Remove(key);
             }
 
-            Mesh combined = CombineMeshesUnity(meshes, localMatrices);
+            Mesh combined = CombineMeshesUnity(meshes, localMatrices, mergeSubMeshes);
 
             combined.name = debugName ?? $"GPUBatcher_Combined_{key:X16}";
             combined.hideFlags = HideFlags.HideAndDontSave;
@@ -99,11 +100,12 @@ namespace Fraxinus.GPUBatcher
                 yield return (kvp.Value.mesh, kvp.Value.refCount);
         }
 
-        internal static long ComputeKey(Mesh[] meshes, Matrix4x4[] matrices)
+        internal static long ComputeKey(Mesh[] meshes, Matrix4x4[] matrices, bool mergeSubMeshes = false)
         {
             var h = new Hash64();
             for (int i = 0; i < meshes.Length; i++)
                 HashMeshEntry(ref h, meshes[i], matrices[i]);
+            if (mergeSubMeshes) h.Add(true);
             return h.ToHashCode();
         }
 
@@ -123,7 +125,28 @@ namespace Fraxinus.GPUBatcher
             h.Add(m.m20); h.Add(m.m21); h.Add(m.m22); h.Add(m.m23);
         }
 
-        static Mesh CombineMeshesUnity(Mesh[] meshes, Matrix4x4[] localMatrices)
+        internal static bool CanMergeOpaqueSubmeshes(Mesh[] meshes, Material[] materials)
+        {
+            if (meshes == null || meshes.Length < 2 || materials == null || materials.Length < 2) return false;
+            var first = materials[0];
+            if (!first || !first.shader || first.shader.name != "Ultra Render Pipeline/Lit" ||
+                first.renderQueue != (int)RenderQueue.Geometry || first.GetTag("RenderType", false) != "Opaque" ||
+                first.IsKeywordEnabled("_SURFACE_TYPE_TRANSPARENT") || first.IsKeywordEnabled("_ALPHATEST_ON") ||
+                first.GetFloat("_Surface") != 0 || first.GetFloat("_AlphaClip") != 0 || first.GetFloat("_ZWrite") != 1 ||
+                first.GetFloat("_SrcBlend") != 1 || first.GetFloat("_DstBlend") != 0 ||
+                first.GetFloat("_SrcBlendAlpha") != 1 || first.GetFloat("_DstBlendAlpha") != 0) return false;
+            int slot = 0;
+            foreach (var mesh in meshes)
+            {
+                if (!mesh) return false;
+                for (int sub = 0; sub < mesh.subMeshCount; ++sub, ++slot)
+                    if (slot >= materials.Length || materials[slot] != first ||
+                        mesh.GetTopology(sub) != MeshTopology.Triangles) return false;
+            }
+            return slot == materials.Length;
+        }
+
+        internal static Mesh CombineMeshesUnity(Mesh[] meshes, Matrix4x4[] localMatrices, bool mergeSubMeshes)
         {
             // Mesh.CombineMeshes fails on non-readable sources; swap those out for readable copies
             Mesh[] tempReadableCopies = null;
@@ -169,7 +192,7 @@ namespace Fraxinus.GPUBatcher
                     }
                     combined = new Mesh();
                     combined.indexFormat = NeedsUInt32(meshes) ? IndexFormat.UInt32 : IndexFormat.UInt16;
-                    combined.CombineMeshes(combines, mergeSubMeshes: false, useMatrices: true);
+                    combined.CombineMeshes(combines, mergeSubMeshes, useMatrices: true);
                 }
                 else
                 {
@@ -187,7 +210,7 @@ namespace Fraxinus.GPUBatcher
                     }
                     combined = new Mesh();
                     combined.indexFormat = NeedsUInt32(meshes) ? IndexFormat.UInt32 : IndexFormat.UInt16;
-                    combined.CombineMeshes(flatCombines, mergeSubMeshes: false, useMatrices: true);
+                    combined.CombineMeshes(flatCombines, mergeSubMeshes, useMatrices: true);
                 }
 
                 return combined;

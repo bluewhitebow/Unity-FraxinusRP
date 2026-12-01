@@ -13,6 +13,14 @@ namespace Fraxinus.GPUBatcher
         Indirect = 1
     }
 
+    public enum GPUBatcherBufferMode
+    {
+        Auto = 0,
+        SSBO = 1,
+        UBO = 2,
+        Texture = 3
+    }
+
     /// <summary>Project settings shared by the GPU Batcher drawing backends.</summary>
     public class GPUBatcherConfig : ScriptableObject
     {
@@ -475,6 +483,10 @@ namespace Fraxinus.GPUBatcher
         [Header("Drawing backend")]
         [Tooltip("Select BRG or RenderGraph indirect drawing. Changing the active project config in the editor rebuilds the renderer and its registrations.")]
         public GPUBatcherBackendKind backend = GPUBatcherBackendKind.BRG;
+
+        [InspectorName("Instance Buffer Mode")]
+        [Tooltip("How indirect vertex shaders read instance transforms. Auto uses SSBO when supported, or vertex textures on GLES devices without two vertex storage inputs. UBO pages can be selected for comparison.")]
+        public GPUBatcherBufferMode indirectBufferMode = GPUBatcherBufferMode.Auto;
 
         [Header("Compute Shaders")]
         [Tooltip("Compute shader for hierarchical GPU culling, LOD selection, and shadow cascade filtering.")]

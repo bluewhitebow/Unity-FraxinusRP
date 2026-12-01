@@ -428,6 +428,7 @@ namespace Fraxinus.GPUBatcher
         private int _updateFadeStatesPerPrototypeKernel = -1;
         private int _cullChunksKernel = -1;
         private int _cullInstancesKernel = -1;
+        private int _cullInstancesToTextureKernel = -1;
         private int _cullChunksShadowKernel = -1;
         private int _cullInstancesShadowKernel = -1;
         private LocalKeyword _hzbEnabledKeyword;
@@ -469,6 +470,7 @@ namespace Fraxinus.GPUBatcher
         private static readonly int s_idCascadePlanes = Shader.PropertyToID("_CascadePlanes");
         private static readonly int s_idCascadeSpheres = Shader.PropertyToID("_CascadeSpheres");
         private static readonly int s_idCrossFadeWidth = Shader.PropertyToID("_CrossFadeWidth");
+        private static readonly int s_idMergeCameraFadeBuckets = Shader.PropertyToID("_MergeCameraFadeBuckets");
         private static readonly int s_idCullDistanceSq = Shader.PropertyToID("_CullDistanceSq");
         private static readonly int s_idDeltaTime = Shader.PropertyToID("_DeltaTime");
         private static readonly int s_idDrawBuckets = Shader.PropertyToID("_DrawBuckets");
@@ -499,6 +501,8 @@ namespace Fraxinus.GPUBatcher
         private static readonly int s_idProtoCrossfadeStates = Shader.PropertyToID("_ProtoCrossfadeStates");
         private static readonly int s_idChunks = Shader.PropertyToID("_Chunks");
         private static readonly int s_idVisibilityBuffer = Shader.PropertyToID("_VisibilityBuffer");
+        private static readonly int s_idCullVisibilityTexture = Shader.PropertyToID("_CullVisibilityTexture");
+        private static readonly int s_idCullVisibilityWidthShift = Shader.PropertyToID("_CullVisibilityWidthShift");
         private static readonly int s_idVisibleChunkCount = Shader.PropertyToID("_VisibleChunkCount");
         private static readonly int s_idVisibleChunks = Shader.PropertyToID("_VisibleChunks");
         private static readonly int s_idVisibleShadowChunkCount = Shader.PropertyToID("_VisibleShadowChunkCount");
@@ -1016,11 +1020,30 @@ namespace Fraxinus.GPUBatcher
             return chunkCullJobHandle;
         }
 
-        /// <summary>
-        /// Completes CPU chunk jobs and records camera GPU culling before depth/shadow rendering.
-        /// History mode tests the previous HZB; retest mode first runs without occlusion.
-        /// </summary>
-        internal void ExecuteDeferredCulling(CommandBuffer cmd, ViewID cameraId, bool skipHZBTextureBinding = false)
+        internal bool CanCullDirectToVisibilityTexture => _usesVertexTextures && _cullInstancesToTextureKernel >= 0
+#if UNITY_EDITOR
+            && !_config.debugDrawBoundingSpheres
+#endif
+            ;
+
+        internal int GetCameraInstanceCullKernel(bool directTexture) =>
+            directTexture ? _cullInstancesToTextureKernel : _cullInstancesKernel;
+
+        private void BindCameraVisibilityOutput(CommandBuffer cmd, int kernel, CullingBufferSet viewSet,
+            RenderTargetIdentifier? texture, int widthShift)
+        {
+            if (texture.HasValue)
+            {
+                cmd.SetComputeIntParam(_cullingShader, s_idCullVisibilityWidthShift, widthShift);
+                cmd.SetComputeTextureParam(_cullingShader, kernel, s_idCullVisibilityTexture, texture.Value);
+            }
+            else
+                cmd.SetComputeBufferParam(_cullingShader, kernel, s_idVisibilityBuffer, viewSet.visibilityBuffer);
+        }
+
+        /// <summary>Completes CPU chunk jobs and records camera GPU culling. Retest mode first runs without occlusion.</summary>
+        internal void ExecuteDeferredCulling(CommandBuffer cmd, ViewID cameraId, bool skipHZBTextureBinding = false,
+            RenderTargetIdentifier? visibilityTexture = null, int visibilityWidthShift = 0)
         {
             if (!_deferredContexts.TryGetValue(cameraId, out var cam)) return;
             _deferredContexts.Remove(cameraId);
@@ -1046,6 +1069,7 @@ namespace Fraxinus.GPUBatcher
             }
 
             bool hzbActive = _currentCullingContext.useHZB && isGPUOcclusionEnabled;
+            int instanceKernel = GetCameraInstanceCullKernel(visibilityTexture.HasValue);
 #if UNITY_EDITOR
             if (cam.hzbState != null)
                 cam.hzbState.lastCull = EditorHZBCull.Frustum;
@@ -1102,7 +1126,7 @@ namespace Fraxinus.GPUBatcher
                     if (!skipHZBTextureBinding)
                     {
                         cmd.SetComputeTextureParam(_cullingShader, _cullChunksKernel, s_idHzbTexture, hzbState.hzbAtlas);
-                        cmd.SetComputeTextureParam(_cullingShader, _cullInstancesKernel, s_idHzbTexture, hzbState.hzbAtlas);
+                        cmd.SetComputeTextureParam(_cullingShader, instanceKernel, s_idHzbTexture, hzbState.hzbAtlas);
                     }
                     BindHZBAtlasUniforms(cmd, _cullingShader, hzbState);
                 }
@@ -1165,7 +1189,7 @@ namespace Fraxinus.GPUBatcher
 
             bool skipCullChunks = !hzbActive;
 
-            BindCullingInputs(cmd, _cullChunksKernel, _cullInstancesKernel);
+            BindCullingInputs(cmd, _cullChunksKernel, instanceKernel);
 
             // per-split GPU culling dispatch
             for (int s = 0; s < _currentCullingContext.splits.Count; s++)
@@ -1245,10 +1269,10 @@ namespace Fraxinus.GPUBatcher
                     continue;
 
                 // bind per-split output buffers
-                cmd.SetComputeBufferParam(_cullingShader, _cullInstancesKernel, s_idDrawBuckets, viewSet.drawBucketBuffer);
-                cmd.SetComputeBufferParam(_cullingShader, _cullInstancesKernel, s_idVisibilityBuffer, viewSet.visibilityBuffer);
-                cmd.SetComputeBufferParam(_cullingShader, _cullInstancesKernel, s_idVisibleChunks, viewSet.visibleChunksBuffer);
-                cmd.SetComputeBufferParam(_cullingShader, _cullInstancesKernel, s_idFadeStates, fadeBuffer);
+                cmd.SetComputeBufferParam(_cullingShader, instanceKernel, s_idDrawBuckets, viewSet.drawBucketBuffer);
+                BindCameraVisibilityOutput(cmd, instanceKernel, viewSet, visibilityTexture, visibilityWidthShift);
+                cmd.SetComputeBufferParam(_cullingShader, instanceKernel, s_idVisibleChunks, viewSet.visibleChunksBuffer);
+                cmd.SetComputeBufferParam(_cullingShader, instanceKernel, s_idFadeStates, fadeBuffer);
 
                 if (!skipCullChunks)
                 {
@@ -1261,7 +1285,7 @@ namespace Fraxinus.GPUBatcher
                         (int)math.ceil(cpuVisCount / (float)k_threadsChunks));
                 }
 
-                CmdDispatchCullIndirect(cmd, "FraxinusGPUBatcher.CullInstances", _cullInstancesKernel, viewSet.visibleChunkCountBuffer);
+                CmdDispatchCullIndirect(cmd, "FraxinusGPUBatcher.CullInstances", instanceKernel, viewSet.visibleChunkCountBuffer);
 
                 DispatchFinalizeDrawArgs(cmd, viewSet);
             }
@@ -1293,7 +1317,7 @@ namespace Fraxinus.GPUBatcher
         /// Depth priming remains valid because phase zero included every candidate in that prepass.
         /// </summary>
         internal void ExecuteDeferredCullingPhase1(CommandBuffer cmd, ViewID cameraId,
-            bool skipHZBTextureBinding = false)
+            bool skipHZBTextureBinding = false, RenderTargetIdentifier? visibilityTexture = null, int visibilityWidthShift = 0)
         {
             if (!_hzbRetestContexts.Remove(cameraId, out var retainedContext)) return;
             try
@@ -1306,6 +1330,7 @@ namespace Fraxinus.GPUBatcher
                 if (retainedContext.splits == null || retainedContext.splits.Count == 0) return;
                 var viewSet = retainedContext.splits[0].viewSet;
                 if (viewSet == null) return;
+                int instanceKernel = GetCameraInstanceCullKernel(visibilityTexture.HasValue);
 
                 var hzbState = retainedContext.hzbState;
                 // A skipped depth build leaves phase zero's frustum-visible instances available.
@@ -1319,16 +1344,16 @@ namespace Fraxinus.GPUBatcher
 
                 // Shadow or another camera may have changed the shader's camera uniforms.
                 BindCameraCullingUniforms(cmd, retainedContext);
-                BindCullingInputs(cmd, _cullChunksKernel, _cullInstancesKernel);
+                BindCullingInputs(cmd, _cullChunksKernel, instanceKernel);
 
                 // Phase 0 may have processed several splits. Restore this split's outputs
                 // instead of inheriting whichever split last bound the compute shader.
                 cmd.SetComputeBufferParam(_cullingShader, _cullChunksKernel, s_idVisibleChunks, viewSet.visibleChunksBuffer);
                 cmd.SetComputeBufferParam(_cullingShader, _cullChunksKernel, s_idVisibleChunkCount, viewSet.visibleChunkCountBuffer);
-                cmd.SetComputeBufferParam(_cullingShader, _cullInstancesKernel, s_idDrawBuckets, viewSet.drawBucketBuffer);
-                cmd.SetComputeBufferParam(_cullingShader, _cullInstancesKernel, s_idVisibilityBuffer, viewSet.visibilityBuffer);
-                cmd.SetComputeBufferParam(_cullingShader, _cullInstancesKernel, s_idVisibleChunks, viewSet.visibleChunksBuffer);
-                cmd.SetComputeBufferParam(_cullingShader, _cullInstancesKernel, s_idFadeStates, fadeBuffer);
+                cmd.SetComputeBufferParam(_cullingShader, instanceKernel, s_idDrawBuckets, viewSet.drawBucketBuffer);
+                BindCameraVisibilityOutput(cmd, instanceKernel, viewSet, visibilityTexture, visibilityWidthShift);
+                cmd.SetComputeBufferParam(_cullingShader, instanceKernel, s_idVisibleChunks, viewSet.visibleChunksBuffer);
+                cmd.SetComputeBufferParam(_cullingShader, instanceKernel, s_idFadeStates, fadeBuffer);
 
                 // reset draw bucket counts, indirect args, and counters
                 DispatchResetCullingState(cmd, viewSet.drawBucketBuffer, viewSet.indirectArgsBuffer,
@@ -1350,7 +1375,7 @@ namespace Fraxinus.GPUBatcher
                 if (!skipHZBTextureBinding)
                 {
                     cmd.SetComputeTextureParam(_cullingShader, _cullChunksKernel, s_idHzbTexture, hzbState.hzbAtlas);
-                    cmd.SetComputeTextureParam(_cullingShader, _cullInstancesKernel, s_idHzbTexture, hzbState.hzbAtlas);
+                    cmd.SetComputeTextureParam(_cullingShader, instanceKernel, s_idHzbTexture, hzbState.hzbAtlas);
                 }
                 BindHZBAtlasUniforms(cmd, _cullingShader, hzbState);
 
@@ -1374,7 +1399,7 @@ namespace Fraxinus.GPUBatcher
 #if DEBUG
                 cmd.BeginSample("FraxinusGPUBatcher.CullInstances_Phase1");
 #endif
-                cmd.DispatchCompute(_cullingShader, _cullInstancesKernel, viewSet.visibleChunkCountBuffer, 0u);
+                cmd.DispatchCompute(_cullingShader, instanceKernel, viewSet.visibleChunkCountBuffer, 0u);
 #if DEBUG
                 cmd.EndSample("FraxinusGPUBatcher.CullInstances_Phase1");
 #endif
@@ -1418,6 +1443,7 @@ namespace Fraxinus.GPUBatcher
 
         private void BindCameraCullingUniforms(CommandBuffer cmd, CameraCullingContext camera)
         {
+            cmd.SetComputeIntParam(_cullingShader, s_idMergeCameraFadeBuckets, usesIndirectBackend ? 1 : 0);
             cmd.SetComputeVectorArrayParam(_cullingShader, s_idFrustumPlanes, camera.frustumPlanes);
             cmd.SetComputeFloatParam(_cullingShader, s_idLodBias, camera.lodBias);
             cmd.SetComputeFloatParam(_cullingShader, s_idScreenRatioScale, camera.screenRatioScale);

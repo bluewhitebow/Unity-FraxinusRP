@@ -21,6 +21,29 @@ namespace Fraxinus.GPUBatcher
 {
     public partial class GPUBatcherRenderer
     {
+        // CPU submissions to the most recent Game camera color pass, including zero-instance commands.
+        // Keep this counter in Players so the Demo and editor report identical units without GPU readback.
+        public static int lastGameColorDraws => activeIndirectRenderer?.lastGameIndirectDraws ?? 0;
+        internal int lastGameIndirectDraws { get; private set; }
+#if UNITY_EDITOR
+        internal int lastSceneIndirectDraws { get; private set; }
+        private bool _loggedFirstIndirectSubmission;
+#endif
+
+        internal void RecordIndirectSubmission(Camera camera, int count, string path)
+        {
+            if (!camera) return;
+#if UNITY_EDITOR
+            if (count > 0 && !_loggedFirstIndirectSubmission)
+            {
+                _loggedFirstIndirectSubmission = true;
+                Debug.Log($"Fraxinus GPU Batcher: {camera.cameraType} camera '{camera.name}' submitted {count} indirect draws in the {path} pass.");
+            }
+            if (camera.cameraType == CameraType.SceneView) lastSceneIndirectDraws = count;
+#endif
+            if (camera.cameraType == CameraType.Game) lastGameIndirectDraws = count;
+        }
+
         [System.Diagnostics.Conditional("UNITY_EDITOR")]
         [System.Diagnostics.Conditional("DEBUG")]
         private static void LogMessageDevelopment(string message)
@@ -47,8 +70,6 @@ namespace Fraxinus.GPUBatcher
 
         // per-camera rendered tri/vert counts via GPU readback
 #if UNITY_EDITOR
-        internal int lastGameIndirectDraws { get; private set; }
-        internal int lastSceneIndirectDraws { get; private set; }
         internal enum EditorHZBCull { Frustum, History, Retest }
 
         internal string GetLastHZBCull(Camera camera)
@@ -64,15 +85,6 @@ namespace Fraxinus.GPUBatcher
             };
         }
 
-        // Set by the executing raster pass, rather than by the configuration or graph recorder.
-        internal void RecordEditorIndirectSubmission(Camera camera, int count, string path)
-        {
-            if (!camera || count <= 0) return;
-            if (lastGameIndirectDraws == 0 && lastSceneIndirectDraws == 0)
-                Debug.Log($"Fraxinus GPU Batcher: {camera.cameraType} camera '{camera.name}' submitted {count} indirect draws in the {path} pass.");
-            if (camera.cameraType == CameraType.Game) lastGameIndirectDraws = count;
-            if (camera.cameraType == CameraType.SceneView) lastSceneIndirectDraws = count;
-        }
 #endif
         private bool _computeRenderedTriangles;
         public bool computeRenderedTriangles

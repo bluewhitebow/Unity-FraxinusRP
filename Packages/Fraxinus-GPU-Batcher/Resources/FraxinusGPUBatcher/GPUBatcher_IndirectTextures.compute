@@ -1,0 +1,58 @@
+#pragma kernel CopyMatrixSlots
+#pragma kernel CopyMatrixTiles
+#pragma kernel CopyVisibleSlots
+
+ByteAddressBuffer _TextureMatrixPool;
+ByteAddressBuffer _TextureVisibility;
+RWTexture2D<float4> _TextureMatricesOut;
+RWTexture2D<uint> _TextureVisibilityOut;
+uint _TextureCopyStart;
+uint _TextureCopyCount;
+uint _TextureWidthShift;
+// A tile is one 128-thread group. One command supplies up to 256 tile IDs.
+uint4 _TextureDirtyTiles[64];
+
+uint2 TexelAt(uint index)
+{
+    return uint2(index & ((1u << _TextureWidthShift) - 1u), index >> _TextureWidthShift);
+}
+
+uint RangeIndex(uint3 group, uint lane)
+{
+    return (group.x + group.y * 65535u) * 128u + lane;
+}
+
+void StoreMatrixSlot(uint slot)
+{
+    uint texel = slot * 3u;
+    uint o2w = slot * 48u;
+    _TextureMatricesOut[TexelAt(texel)]      = asfloat(_TextureMatrixPool.Load4(o2w));
+    _TextureMatricesOut[TexelAt(texel + 1u)] = asfloat(_TextureMatrixPool.Load4(o2w + 16u));
+    _TextureMatricesOut[TexelAt(texel + 2u)] = asfloat(_TextureMatrixPool.Load4(o2w + 32u));
+}
+
+[numthreads(128, 1, 1)]
+void CopyMatrixSlots(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    uint offset = RangeIndex(group, lane);
+    if (offset < _TextureCopyCount)
+        StoreMatrixSlot(_TextureCopyStart + offset);
+}
+
+[numthreads(128, 1, 1)]
+void CopyMatrixTiles(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    uint i = group.x;
+    uint tile = _TextureDirtyTiles[i >> 2u][i & 3u];
+    uint slot = tile * 128u + lane;
+    if (slot < _TextureCopyCount) StoreMatrixSlot(slot);
+}
+
+[numthreads(128, 1, 1)]
+void CopyVisibleSlots(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    uint offset = RangeIndex(group, lane);
+    if (offset >= _TextureCopyCount) return;
+    uint entry = _TextureCopyStart + offset;
+    _TextureVisibilityOut[TexelAt(entry)] = _TextureVisibility.Load(entry * 4u);
+}

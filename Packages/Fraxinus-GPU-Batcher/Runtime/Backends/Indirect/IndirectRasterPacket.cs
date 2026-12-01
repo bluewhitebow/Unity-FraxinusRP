@@ -15,12 +15,13 @@ namespace Fraxinus.GPUBatcher.Backends.Indirect
         private OpaqueRasterPath _path;
         private int _layerMask;
         private bool _depthPrimed;
-#if UNITY_EDITOR
+        private IndirectUniformPages _pages;
+        private IndirectVertexTextures _textures;
         private Camera _camera;
-#endif
 
         internal void Prepare(Camera camera, OpaqueRasterPath path, int layerMask, bool depthPrimed,
-            List<GPUBatcherRenderer.IndirectDraw> draws, BufferHandle args, BufferHandle visibility, BufferHandle matrices)
+            List<GPUBatcherRenderer.IndirectDraw> draws, BufferHandle args, BufferHandle visibility, BufferHandle matrices,
+            IndirectUniformPages pages, IndirectVertexTextures textures)
         {
             _path = path;
             _layerMask = layerMask;
@@ -29,14 +30,24 @@ namespace Fraxinus.GPUBatcher.Backends.Indirect
             _args = args;
             _visibility = visibility;
             _matrices = matrices;
-#if UNITY_EDITOR
+            _pages = pages;
+            _textures = textures;
             _camera = camera;
-#endif
         }
 
         public void DeclareResources(IRasterRenderGraphBuilder builder)
         {
+            if (_pages != null)
+            {
+                _pages.DeclareRasterResources(builder);
+                return;
+            }
             builder.UseBuffer(_args, AccessFlags.Read);
+            if (_textures != null)
+            {
+                _textures.DeclareRasterResources(builder);
+                return;
+            }
             builder.UseBuffer(_visibility, AccessFlags.Read);
             builder.UseBuffer(_matrices, AccessFlags.Read);
         }
@@ -44,9 +55,7 @@ namespace Fraxinus.GPUBatcher.Backends.Indirect
         public void Execute(RasterCommandBuffer cmd)
         {
             GraphicsBuffer arguments = _args;
-#if UNITY_EDITOR
             int count = 0;
-#endif
             foreach (var draw in _draws)
             {
                 if ((_layerMask & (1 << draw.layer)) == 0) continue;
@@ -62,15 +71,11 @@ namespace Fraxinus.GPUBatcher.Backends.Indirect
                 if (pass < 0) continue;
                 cmd.DrawMeshInstancedIndirect(draw.mesh, draw.submesh, draw.material, pass,
                     arguments, draw.argsOffsetBytes, draw.properties);
-#if UNITY_EDITOR
                 ++count;
-#endif
             }
-#if UNITY_EDITOR
             if (_path == OpaqueRasterPath.GBuffer || _path == OpaqueRasterPath.Forward)
-                GPUBatcherRenderer.activeIndirectRenderer?.RecordEditorIndirectSubmission(_camera, count,
+                GPUBatcherRenderer.activeIndirectRenderer?.RecordIndirectSubmission(_camera, count,
                     _path == OpaqueRasterPath.GBuffer ? "Draw GBuffer" : "Draw Objects Pass");
-#endif
         }
     }
 }

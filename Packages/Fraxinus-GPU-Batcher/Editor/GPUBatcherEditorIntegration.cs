@@ -102,7 +102,18 @@ namespace Fraxinus.GPUBatcher.Editor
                 return;
             }
             var previous = GPUBatcherRenderer.activeBackend;
-            if (!config || config.backend == previous) return;
+            if (!config) return;
+            if (config.backend == previous)
+            {
+                if (previous == GPUBatcherBackendKind.Indirect &&
+                    GPUBatcherRenderer.NeedsIndirectModeChange(config.indirectBufferMode) &&
+                    GPUBatcherRenderer.TrySetIndirectBufferMode(config.indirectBufferMode, out _))
+                {
+                    EditorApplication.QueuePlayerLoopUpdate();
+                    UnityEditorInternal.InternalEditorUtility.RepaintAllViews();
+                }
+                return;
+            }
 
             renderer.Reinitialize();
             var current = GPUBatcherRenderer.activeBackend;

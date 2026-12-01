@@ -19,13 +19,13 @@
       "folder": "Fraxinus-RPCore",
       "name": "com.unity.render-pipelines.core",
       "version": "14.0.99",
-      "sourceCommit": "07cd2ff31e2f060f902fb44c308bc8677cae508d",
+      "sourceCommit": "2801bfa5db7316c7bac0ffd4937fffb3a1be7ec2",
       "sourceProject": "Duckov-2022",
       "sourceRepository": "https://github.com/bluewhitebow/Dockov-Demo.git",
       "sourcePath": "Packages/com.unity.render-pipelines.core",
-      "sourceState": "Synced 1 file from the Duckov-2022 changes between 26709f0 and 07cd2ff. The manifest hashes the target files with their existing line endings.",
-      "fileCount": 2425,
-      "manifestSha256": "aa12ea70f3455dfbec5dac1e0a060d4ecbb22932f75125aeafc022694ddae113"
+      "sourceState": "Synced package changes from Duckov-2022 between 86101df and 2801bfa. The manifest hashes the target files with their existing line endings.",
+      "fileCount": 2427,
+      "manifestSha256": "d5cb5499708e6ead37c22cab457c640698e0a0c7f592ef5e5f6dd1ec07760f84"
     },
     {
       "folder": "Fraxinus-ShaderGraph",
@@ -58,31 +58,31 @@
       "sourceProject": "Duckov-2022",
       "sourceRepository": "https://github.com/bluewhitebow/Dockov-Demo.git",
       "sourcePath": "Packages/com.bluewhitebow.fraxinus-gpu-batcher",
-      "sourceCommit": "86101df5e178bf25c20f912fe49b24fb9c43e511",
-      "sourceState": "Synced package changes from Duckov-2022 between 3fb5e91 and 86101df. The manifest hashes the target files with their existing line endings.",
-      "fileCount": 221,
-      "manifestSha256": "f67a7035eb52513258af3f91c18100b37fd91578cdf7863d8d7c0f270b919e82"
+      "sourceCommit": "2801bfa5db7316c7bac0ffd4937fffb3a1be7ec2",
+      "sourceState": "Synced package changes from Duckov-2022 between 86101df and 2801bfa. The manifest hashes the target files with their existing line endings.",
+      "fileCount": 245,
+      "manifestSha256": "ec145223832e3830b659b8f90f6ef442d9267bd278842e1c58f1a4a9a4897078"
     }
   ],
   "latestSync": {
-    "date": "2026-11-30",
+    "date": "2026-12-01",
     "sourceProject": "Duckov-2022",
     "sourceRepository": "https://github.com/bluewhitebow/Dockov-Demo.git",
-    "sourceCommit": "86101df5e178bf25c20f912fe49b24fb9c43e511",
-    "sourceBaselineCommit": "3fb5e91c6061089048078695a8d662bbeb04a363",
-    "previousTargetCommit": "bfdb89267120680675c1d2fa55596ffcd3f2f4c2",
+    "sourceCommit": "2801bfa5db7316c7bac0ffd4937fffb3a1be7ec2",
+    "sourceBaselineCommit": "86101df5e178bf25c20f912fe49b24fb9c43e511",
+    "previousTargetCommit": "78562fe95082ca282fcd952c8f1859188bf72cbc",
     "mode": "incremental-package-sync",
-    "sourceState": "Synced the optional Indirect GPU Batcher backend, its integration into opaque Fraxinus render passes, packaged compute resources and Android graphics capability checks.",
-    "fileCount": 9281,
+    "sourceState": "Synced the GPU Batcher indirect instance buffer modes, LOD draw merging and Vulkan format checks, along with the RenderGraph resource-reader indexing fix.",
+    "fileCount": 9307,
     "packages": [
-      "FraxinusRP",
+      "Fraxinus-RPCore",
       "Fraxinus-GPU-Batcher"
     ],
     "manifestAlgorithm": "SHA-256 of the concatenated records in ordinal package-relative path order. Each record is the UTF-8 path with forward slashes, NUL, lowercase hexadecimal SHA-256 of the raw target file bytes, and LF.",
     "validation": {
       "unity2022": "9 C# assemblies compiled with stock 2022.3.62f3, 0 errors, 60 warnings",
       "tuanjie": "9 C# assemblies compiled with Tuanjie 1.11.2 / 2022.3.62t19, 0 errors, 3 warnings",
-      "unity6": "10 C# assemblies compiled with 6000.0.85f2, 0 errors, 51 warnings",
+      "unity6": "10 C# assemblies compiled with 6000.0.85f2, 0 errors, 59 warnings",
       "renderingRerun": false
     }
   },
