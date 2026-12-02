@@ -58,24 +58,23 @@
       "sourceProject": "Duckov-2022",
       "sourceRepository": "https://github.com/bluewhitebow/Dockov-Demo.git",
       "sourcePath": "Packages/com.bluewhitebow.fraxinus-gpu-batcher",
-      "sourceCommit": "2801bfa5db7316c7bac0ffd4937fffb3a1be7ec2",
-      "sourceState": "Synced package changes from Duckov-2022 between 86101df and 2801bfa. The manifest hashes the target files with their existing line endings.",
-      "fileCount": 245,
-      "manifestSha256": "ec145223832e3830b659b8f90f6ef442d9267bd278842e1c58f1a4a9a4897078"
+      "sourceCommit": "58e7861efdac854b137824bfa6ea3e883060f4f8",
+      "sourceState": "Synced package changes from Duckov-2022 between 2801bfa and 58e7861. The manifest hashes the target files with their existing line endings.",
+      "fileCount": 232,
+      "manifestSha256": "230714e07c3356fcbf3bfeb61eee1fb4ca8a956a090874d4fe629f1af2b1caf1"
     }
   ],
   "latestSync": {
-    "date": "2026-12-01",
+    "date": "2026-12-02",
     "sourceProject": "Duckov-2022",
     "sourceRepository": "https://github.com/bluewhitebow/Dockov-Demo.git",
-    "sourceCommit": "2801bfa5db7316c7bac0ffd4937fffb3a1be7ec2",
-    "sourceBaselineCommit": "86101df5e178bf25c20f912fe49b24fb9c43e511",
-    "previousTargetCommit": "78562fe95082ca282fcd952c8f1859188bf72cbc",
+    "sourceCommit": "58e7861efdac854b137824bfa6ea3e883060f4f8",
+    "sourceBaselineCommit": "2801bfa5db7316c7bac0ffd4937fffb3a1be7ec2",
+    "previousTargetCommit": "06baedb8966096856bc2380ac1b7f068ba063dc5",
     "mode": "incremental-package-sync",
-    "sourceState": "Synced the GPU Batcher indirect instance buffer modes, LOD draw merging and Vulkan format checks, along with the RenderGraph resource-reader indexing fix.",
-    "fileCount": 9307,
+    "sourceState": "Synced GPU Batcher indirect draw ordering, HZB instance visualization, consolidated project settings and removal of the UBO path. Terrain Demo regression tests moved to the source project.",
+    "fileCount": 9294,
     "packages": [
-      "Fraxinus-RPCore",
       "Fraxinus-GPU-Batcher"
     ],
     "manifestAlgorithm": "SHA-256 of the concatenated records in ordinal package-relative path order. Each record is the UTF-8 path with forward slashes, NUL, lowercase hexadecimal SHA-256 of the raw target file bytes, and LF.",

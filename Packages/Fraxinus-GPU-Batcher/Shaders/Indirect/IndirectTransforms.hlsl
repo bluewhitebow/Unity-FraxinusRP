@@ -1,13 +1,7 @@
 #ifndef FRAXINUS_BATCHER_INDIRECT_TRANSFORMS_INCLUDED
 #define FRAXINUS_BATCHER_INDIRECT_TRANSFORMS_INCLUDED
 
-#ifdef FRAXINUS_INDIRECT_UNIFORM_PAGE
-#include "IndirectPageLayout.hlsl"
-CBUFFER_START(_FraxinusIndirectPage)
-    float4 _FraxinusPageVectors[FRAXINUS_PAGE_INSTANCES * FRAXINUS_PAGE_VECTORS_PER_INSTANCE];
-    uint4 _FraxinusPageFades[FRAXINUS_PAGE_INSTANCES / 16];
-CBUFFER_END
-#elif defined(FRAXINUS_INDIRECT_VERTEX_TEXTURES)
+#ifdef FRAXINUS_INDIRECT_VERTEX_TEXTURES
 Texture2D<float4> _FraxinusIndirectMatrixAtlas;
 Texture2D<uint> _FraxinusIndirectVisibilityAtlas;
 uint _FraxinusIndirectMatrixWidthShift;
@@ -27,12 +21,6 @@ int _FraxinusIndirectCrossFade;
 
 uint FraxinusIndirectSlot(uint instanceID, out float fade)
 {
-#ifdef FRAXINUS_INDIRECT_UNIFORM_PAGE
-    uint packed = _FraxinusPageFades[instanceID >> 4u][(instanceID >> 2u) & 3u];
-    uint shiftToHighByte = (3u - (instanceID & 3u)) * 8u;
-    fade = max(asint(packed << shiftToHighByte) >> 24, -127) * (1.0 / 127.0);
-    return instanceID;
-#else
     // startInstance is zero. The upper byte is the culling kernel's signed LOD fade.
 #ifdef FRAXINUS_INDIRECT_VERTEX_TEXTURES
     uint2 texel = FraxinusIndirectTexel(_FraxinusIndirectVisibleBase + instanceID, _FraxinusIndirectVisibilityWidthShift);
@@ -42,7 +30,6 @@ uint FraxinusIndirectSlot(uint instanceID, out float fade)
 #endif
     fade = max(asint(packed) >> 24, -127) * (1.0 / 127.0);
     return packed & 0x00ffffffu;
-#endif
 }
 
 TEXTURE2D(_DitheringTexture);
@@ -62,12 +49,7 @@ void FraxinusIndirectClipLOD(float2 pixel, float fade)
 void FraxinusLoadAffine(uint slot, out float4 a, out float4 b, out float4 c)
 {
     // GPUBatcher_Upload.compute stores four float3 columns in three contiguous float4s.
-#ifdef FRAXINUS_INDIRECT_UNIFORM_PAGE
-    uint baseVector = slot * FRAXINUS_PAGE_VECTORS_PER_INSTANCE;
-    a = _FraxinusPageVectors[baseVector];
-    b = _FraxinusPageVectors[baseVector + 1u];
-    c = _FraxinusPageVectors[baseVector + 2u];
-#elif defined(FRAXINUS_INDIRECT_VERTEX_TEXTURES)
+#ifdef FRAXINUS_INDIRECT_VERTEX_TEXTURES
     uint texel = slot * 3u;
     a = _FraxinusIndirectMatrixAtlas.Load(int3(FraxinusIndirectTexel(texel, _FraxinusIndirectMatrixWidthShift), 0));
     b = _FraxinusIndirectMatrixAtlas.Load(int3(FraxinusIndirectTexel(texel + 1u, _FraxinusIndirectMatrixWidthShift), 0));

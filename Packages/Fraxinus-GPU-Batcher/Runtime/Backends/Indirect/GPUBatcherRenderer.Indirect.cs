@@ -44,7 +44,7 @@ namespace Fraxinus.GPUBatcher
             if (materials.Length != filter.sharedMesh.subMeshCount) return false;
             for (int i = 0; i < materials.Length; ++i)
                 if (filter.sharedMesh.GetTopology(i) != MeshTopology.Triangles ||
-                    !IndirectMaterialBinding.CanAdapt(materials[i], out _, _usesUniformPages, _usesVertexTextures)) return false;
+                    !IndirectMaterialBinding.CanAdapt(materials[i], out _, _usesVertexTextures)) return false;
             return true;
         }
 
@@ -89,8 +89,7 @@ namespace Fraxinus.GPUBatcher
             foreach (var source in _indirectMaterials.Keys)
             {
                 if (!source) continue;
-                if (!IndirectMaterialBinding.TryCreate(source, out var binding, out reason,
-                    resolved == GPUBatcherBufferMode.UBO, resolved == GPUBatcherBufferMode.Texture))
+                if (!IndirectMaterialBinding.TryCreate(source, out var binding, out reason, resolved == GPUBatcherBufferMode.Texture))
                 {
                     foreach (var prepared in next.Values) prepared.Dispose();
                     return false;
@@ -214,7 +213,7 @@ namespace Fraxinus.GPUBatcher
             for (int i = 0; i < materials.Length; ++i)
             {
                 if (mesh.GetTopology(i) != MeshTopology.Triangles) return false;
-                if (!IndirectMaterialBinding.CanAdapt(materials[i], out var materialReason, usesUniformPages,
+                if (!IndirectMaterialBinding.CanAdapt(materials[i], out var materialReason,
                     activeIndirectBufferMode == GPUBatcherBufferMode.Texture))
                 {
                     reason = materialReason;
@@ -252,7 +251,7 @@ namespace Fraxinus.GPUBatcher
                 foreach (var source in signature.GetLODMaterialsRaw(lod))
                 {
                     if (_indirectMaterials.ContainsKey(source)) continue;
-                    if (!IndirectMaterialBinding.TryCreate(source, out var binding, out reason, _usesUniformPages, _usesVertexTextures)) return false;
+                    if (!IndirectMaterialBinding.TryCreate(source, out var binding, out reason, _usesVertexTextures)) return false;
                     _indirectMaterials.Add(source, binding);
                 }
             }
@@ -300,9 +299,9 @@ namespace Fraxinus.GPUBatcher
         private IndirectVertexTextures.MatrixAtlas _indirectMatrixAtlas;
         private void DisposeIndirectFrames()
         {
+            ClearIndirectColorCountRequests();
             foreach (var frame in _indirectFrames.Values)
             {
-                frame.pages?.Dispose();
                 frame.textures?.Dispose();
             }
             _indirectFrames.Clear();
@@ -315,9 +314,8 @@ namespace Fraxinus.GPUBatcher
             internal Mesh mesh;
             internal Material material;
             internal IndirectMaterialBinding binding;
-            internal int submesh, argsOffsetBytes, layer;
-            internal int visibleBase, visibleCapacity;
-            internal bool crossFade;
+            internal int submesh, argsOffsetBytes, layer, signatureIndex;
+            internal int visibleBase;
             internal uint renderingLayerMask;
             internal MaterialPropertyBlock properties;
         }
@@ -337,6 +335,7 @@ namespace Fraxinus.GPUBatcher
         private sealed class IndirectFrame
         {
             internal readonly List<IndirectDraw> draws = new();
+            internal readonly IndirectDrawOrder drawOrder = new();
             internal readonly List<MaterialPropertyBlock> blocks = new();
             internal readonly List<DrawPropertyKey> propertyKeys = new();
             internal GraphicsBuffer boundMatrices, boundVisibility;
@@ -344,7 +343,6 @@ namespace Fraxinus.GPUBatcher
             internal int boundCount;
             internal SphericalHarmonicsL2 boundAmbient;
             internal CullingBufferSet view;
-            internal IndirectUniformPages pages;
             internal IndirectVertexTextures textures;
             internal BufferHandle args, visibility, matrices;
             internal ScriptableRenderPassNode colorProducer;
@@ -396,62 +394,48 @@ namespace Fraxinus.GPUBatcher
             for (int i = 0; i < planes; ++i) _cachedFrustumPlanes[i] = ToPlaneVector(parameters.GetCullingPlane(i));
             System.Array.Clear(_cachedFrustumPlanes, planes, 6 - planes);
             ScheduleCameraCulling(parameters.lodParameters, mask, view, id, data);
-            var viewBounds = _usesUniformPages ? GetUniformPagePrototypeBounds(id, view) : null;
-            bool inputsChanged = false;
-            if (!_usesUniformPages)
-            {
-                var matrixAtlas = frame.textures?.matrixTexture;
-                var visibleAtlas = frame.textures?.visibilityTexture;
-                var ambient = RenderSettings.ambientProbe;
-                inputsChanged = !ReferenceEquals(matrixAtlas, frame.boundMatrixAtlas) ||
-                    !ReferenceEquals(visibleAtlas, frame.boundVisibilityAtlas) ||
-                    !ReferenceEquals(_matrixBuffer, frame.boundMatrices) ||
-                    !ReferenceEquals(view.visibilityBuffer, frame.boundVisibility) ||
-                    !frame.boundAmbient.Equals(ambient);
-                frame.boundMatrices = _matrixBuffer;
-                frame.boundVisibility = view.visibilityBuffer;
-                frame.boundMatrixAtlas = matrixAtlas;
-                frame.boundVisibilityAtlas = visibleAtlas;
-                frame.boundAmbient = ambient;
-            }
+            var matrixAtlas = frame.textures?.matrixTexture;
+            var visibleAtlas = frame.textures?.visibilityTexture;
+            var ambient = RenderSettings.ambientProbe;
+            bool inputsChanged = !ReferenceEquals(matrixAtlas, frame.boundMatrixAtlas) ||
+                !ReferenceEquals(visibleAtlas, frame.boundVisibilityAtlas) ||
+                !ReferenceEquals(_matrixBuffer, frame.boundMatrices) ||
+                !ReferenceEquals(view.visibilityBuffer, frame.boundVisibility) ||
+                !frame.boundAmbient.Equals(ambient);
+            frame.boundMatrices = _matrixBuffer;
+            frame.boundVisibility = view.visibilityBuffer;
+            frame.boundMatrixAtlas = matrixAtlas;
+            frame.boundVisibilityAtlas = visibleAtlas;
+            frame.boundAmbient = ambient;
             for (int i = 0; i < _camCmdCount; ++i)
             {
                 if (!TryGetIndirectCameraBatch(i, out var batch) || (mask & (1u << batch.layer)) == 0 ||
                     !_indirectMaterials.TryGetValue(batch.material, out var material)) continue;
-                if (viewBounds != null)
+                int drawIndex = frame.draws.Count;
+                if (drawIndex == frame.blocks.Count)
                 {
-                    batch.visibleCapacity = System.Math.Min(batch.visibleCapacity,
-                        GetUniformLodBound(viewBounds, batch.signatureIndex, batch.lodLevel));
+                    frame.blocks.Add(new MaterialPropertyBlock());
+                    frame.propertyKeys.Add(default);
                 }
-                MaterialPropertyBlock block = null;
-                if (!_usesUniformPages)
+                var block = frame.blocks[drawIndex];
+                if (inputsChanged || drawIndex >= frame.boundCount || !frame.propertyKeys[drawIndex].Matches(batch))
                 {
-                    int drawIndex = frame.draws.Count;
-                    if (drawIndex == frame.blocks.Count)
+                    if (_usesVertexTextures)
+                        frame.textures.SetDrawProperties(block, batch.visibleBase, batch.crossFade, batch.renderingLayerMask);
+                    else
+                        IndirectMaterialBinding.SetDrawProperties(block, _matrixBuffer,
+                            view.visibilityBuffer, batch.visibleBase, batch.crossFade, batch.renderingLayerMask);
+                    frame.propertyKeys[drawIndex] = new DrawPropertyKey
                     {
-                        frame.blocks.Add(new MaterialPropertyBlock());
-                        frame.propertyKeys.Add(default);
-                    }
-                    block = frame.blocks[drawIndex];
-                    if (inputsChanged || drawIndex >= frame.boundCount || !frame.propertyKeys[drawIndex].Matches(batch))
-                    {
-                        if (_usesVertexTextures)
-                            frame.textures.SetDrawProperties(block, batch.visibleBase, batch.crossFade, batch.renderingLayerMask);
-                        else
-                            IndirectMaterialBinding.SetDrawProperties(block, _matrixBuffer,
-                                view.visibilityBuffer, batch.visibleBase, batch.crossFade, batch.renderingLayerMask);
-                        frame.propertyKeys[drawIndex] = new DrawPropertyKey
-                        {
-                            visibleBase = batch.visibleBase, crossFade = batch.crossFade, renderingLayers = batch.renderingLayerMask
-                        };
-                    }
+                        visibleBase = batch.visibleBase, crossFade = batch.crossFade, renderingLayers = batch.renderingLayerMask
+                    };
                 }
                 frame.draws.Add(new IndirectDraw
                 {
                     mesh = batch.mesh, submesh = batch.submeshIndex, material = material.material,
                     binding = material, properties = block, argsOffsetBytes = batch.argsByteOffset, layer = batch.layer,
-                    visibleBase = batch.visibleBase, visibleCapacity = batch.visibleCapacity,
-                    crossFade = batch.crossFade, renderingLayerMask = batch.renderingLayerMask
+                    signatureIndex = batch.signatureIndex,
+                    visibleBase = batch.visibleBase, renderingLayerMask = batch.renderingLayerMask
                 });
             }
             frame.boundCount = frame.draws.Count;
@@ -460,22 +444,7 @@ namespace Fraxinus.GPUBatcher
                 ReleaseIndirectView(camera);
                 return;
             }
-            if (_usesUniformPages)
-            {
-                frame.pages ??= new IndirectUniformPages();
-                if (!frame.pages.Prepare(frame.draws, out var reason))
-                {
-                    _indirectVertexInputFailure = reason ?? "Uniform page preparation failed.";
-                    Debug.LogWarning("Fraxinus GPU Batcher: " + _indirectVertexInputFailure);
-                    ReleaseIndirectView(camera);
-                    return;
-                }
-                if (frame.pages.draws.Count == 0)
-                {
-                    ReleaseIndirectView(camera);
-                    return;
-                }
-            }
+            frame.drawOrder.Prepare(frame.draws, _config.optimizeIndirectDrawOrder);
             frame.view = view;
             frame.args = frame.visibility = frame.matrices = default;
             frame.cullRecorded = frame.depthRecorded = frame.colorRecorded = false;
@@ -507,7 +476,6 @@ namespace Fraxinus.GPUBatcher
         internal void InvalidateVertexInputs(Camera camera)
         {
             if (!_indirectViews.TryGetValue(camera, out var frame)) return;
-            frame.pages?.InvalidateGather();
             frame.textures?.InvalidateVisibility();
         }
 
@@ -542,11 +510,11 @@ namespace Fraxinus.GPUBatcher
                 if (!TryRecordIndirectCull(graph, camera)) return null;
             }
             var packet = prepass ? frame.depthPacket : frame.colorPacket;
-            var pages = frame.pages;
-            pages?.RecordGather(graph, frame.args, frame.visibility, frame.matrices);
             frame.textures?.RecordCopy(graph, frame.matrices, frame.visibility, _matrixAtlasEpoch, frame.directVisibility);
-            packet.Prepare(camera, path, layerMask, depthPrimed && frame.depthRecorded, pages == null ? frame.draws : pages.draws,
-                pages == null ? frame.args : pages.args, frame.visibility, frame.matrices, pages, frame.textures);
+            bool primed = depthPrimed && frame.depthRecorded;
+            packet.Prepare(camera, path, layerMask, primed, frame.draws, frame.args, frame.visibility, frame.matrices, frame.textures, frame.drawOrder.permutation);
+            if (!prepass && _colorCountRequests?.Count > 0)
+                RecordIndirectColorCounts(graph, camera, frame, path, layerMask, primed);
             if (prepass) frame.depthRecorded = (layerMask & frame.capturedLayerMask) == frame.capturedLayerMask;
             else frame.colorRecorded = true;
             return packet;

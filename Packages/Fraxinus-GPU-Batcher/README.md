@@ -37,23 +37,26 @@ The BRG backend requires compute shaders, GPU instancing, indirect arguments and
 
 ## Experimental Indirect backend
 
-Open the Terrain Demo and select **Indirect** under
-**Project Settings > Graphics > Fraxinus GPU Batcher > Drawing backend**.
-**Active Instance Buffer** shows how the current indirect vertex shader reads instance data.
+Open **Project Settings > Graphics > Fraxinus GPU Batcher**. Under **Rendering**, set
+**Backend** to **Indirect** and choose an **Instance data** mode. The status in the
+Rendering header shows the running backend and its active instance data mode.
 
-| Instance Buffer Mode | Vertex input and draw capacity |
+| Instance data | Vertex input and draw capacity |
 | --- | --- |
 | Auto | Selects SSBO on D3D11 and other supported devices with two vertex storage inputs. GLES with fewer than two inputs uses Texture when the required formats and kernels are available. Unsupported devices keep native foliage. |
 | SSBO | Reads the shared matrix pool and per-view visible indices from raw buffers. Lit passes load the three object-to-world vectors once for both position and normal. The GPU sets the instance count for each mesh/material/submesh/LOD command. |
 | Texture | Uses the same commands and GPU-written counts. The shared RGBA32F texture stores a 48-byte object-to-world transform per pool slot. Lit passes reuse that transform for position and normal. Transform updates refresh affected 128-slot tiles. Initial allocation, resizing, origin shifts and large updates use a full copy. Camera culling writes visible indices directly into a per-view R32UInt texture, including during an HZB retest. The buffer-copy path handles devices without the direct-write kernel and views that need the raw visibility buffer. |
-| UBO | Gathers visible transforms into constant-buffer pages. Each instance uses a 48-byte affine transform and one signed fade byte. A page holds 992 instances (48,608 bytes) or 240 instances (11,760 bytes), depending on the device limit. The renderer caches range bindings and submits pages up to the current view's conservative instance bound. GPU culling can still leave a submitted page empty. |
 
 The Windows Terrain Demo player can cycle through the supported modes. Its **Batcher 颜色提交** counter uses the same unit on Windows and Android: indirect commands issued by the most recent Game camera color pass, including zero-instance commands. **整帧 DC（均值）** shows Unity's separately sampled frame counter.
-Across all three Indirect modes the camera groups fully visible and fading instances of a given mesh LOD in the same draw bucket. UBO pages share this grouping.
-For a homogeneous hard-LOD chunk with verified position and scale bounds, UBO skips pages for LODs the camera cannot select. A transform edit invalidates those bounds until the chunk is rewritten. Animated crossfades use the full per-prototype bound.
+Both Indirect paths group fully visible and fading instances of a given mesh LOD in the same draw bucket.
 The fragment shader reads the signed fade per instance, so both LODs still draw during a transition.
-**Active Backend** shows which renderer is running. In Edit Mode, **Last Indirect Draw Calls**
-shows the last submission count for the main Game View and shaded Scene View.
+In **Diagnostics**, **Color draws** shows the last Indirect color submission counts
+for the Game and Scene views. The adjacent material and mesh counters describe that same CPU command stream.
+The active configuration asset's **Optimize Indirect Draw Order** option enables cached
+opaque draw ordering within a layer and rendering layer mask. The renderer selects an order
+that reduces material or mesh changes while keeping both counts at or below their original totals.
+Depth and color use the same order.
+Turn this option off for coplanar surfaces that require a particular draw order.
 In Play Mode the demo panel shows how many
 terrain tiles have finished uploading, then displays **GPU Batcher (Indirect)**.
 The same setting switches back to BRG. In Frame Debugger, expand **Draw GBuffer**
@@ -76,20 +79,21 @@ Static GameObject groups opt in through **Allow Indirect Rendering**. Baked-only
 groups require BRG or an editor Expand. Shadow casters, motion vectors, SpeedTree wind,
 per-instance lighting and editor picking use the BRG backend.
 
-**Use GPU Occlusion Culling** enables HZB for a supported mono Game camera.
-History mode builds the pyramid after the last opaque draw, including the indirect
-vegetation, and uses it on the next frame. **Use HZB Retest Pass** uses the current
+Under **Culling**, **GPU occlusion** offers three modes for a supported mono Game camera.
+**Off** disables HZB. **Previous frame** builds the pyramid after the last opaque draw,
+including the indirect vegetation, and uses it on the next frame. **Depth prepass retest** uses the current
 frame's full opaque depth prepass and updates the indirect arguments before the
-opaque draw. Scene View uses frustum and LOD culling. **Last Main Camera Occlusion**
-in Project Settings shows which depth source the last Game camera cull actually used.
+opaque draw. Scene View uses frustum and LOD culling. In **Diagnostics**,
+**Camera occlusion** shows which depth source the main Game camera last used.
 
 ## Configuration and diagnostics
 
-Set **Project Settings > Graphics > Shader Stripping > BatchRendererGroup Variants** to **Keep All** for Player builds.
-In the Terrain Demo, the performance panel switches between GPU Batcher and Terrain. **Project Settings > Graphics > Fraxinus GPU Batcher > Runtime Statistics** shows instance and draw-command counts.
+For BRG Player builds, set **Project Settings > Graphics > Shader Stripping > BatchRendererGroup Variants** to **Keep All**.
+In the Terrain Demo, the performance panel switches between GPU Batcher and Terrain. Expand **Diagnostics** in the GPU Batcher project settings to see the number of registered instances.
 
 Edit the active configuration in **Edit > Project Settings > Graphics > Fraxinus GPU Batcher**.
-The page edits the same asset used by the Player. Configuration is discovered or created automatically under
+Expand **Culling**, **Pooling & Memory**, **LOD & Crossfade** or **Terrain** to tune the corresponding settings. Edits use the active Player configuration asset and support Undo. **Edit configuration asset** opens that asset in the Inspector.
+Configuration is discovered or created automatically under
 `Assets/FraxinusGPUBatcherData/FraxinusGPUBatcherConfig.asset`; existing project configs
 are found first. Shader references are repaired automatically and the config is added
 to Player Settings preloaded assets. Live GameObject and Terrain registration takes

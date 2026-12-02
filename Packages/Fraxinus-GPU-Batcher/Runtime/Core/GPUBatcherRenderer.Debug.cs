@@ -24,24 +24,51 @@ namespace Fraxinus.GPUBatcher
         // CPU submissions to the most recent Game camera color pass, including zero-instance commands.
         // Keep this counter in Players so the Demo and editor report identical units without GPU readback.
         public static int lastGameColorDraws => activeIndirectRenderer?.lastGameIndirectDraws ?? 0;
-        internal int lastGameIndirectDraws { get; private set; }
+        /// <summary>CPU color commands and transitions between consecutive submissions in a view.</summary>
+        public readonly struct IndirectColorSubmissionStats
+        {
+            public readonly int submittedCommands;
+            public readonly int materialChanges;
+            public readonly int meshChanges;
+
+            internal IndirectColorSubmissionStats(int commands, int materials, int meshes)
+            {
+                submittedCommands = commands;
+                materialChanges = materials;
+                meshChanges = meshes;
+            }
+        }
+
+        public IndirectColorSubmissionStats lastGameColorSubmission { get; private set; }
+        internal int lastGameIndirectDraws
+        {
+            get => lastGameColorSubmission.submittedCommands;
+            private set => lastGameColorSubmission = new IndirectColorSubmissionStats(value, 0, 0);
+        }
 #if UNITY_EDITOR
-        internal int lastSceneIndirectDraws { get; private set; }
+        public IndirectColorSubmissionStats lastSceneColorSubmission { get; private set; }
+        internal int lastSceneIndirectDraws
+        {
+            get => lastSceneColorSubmission.submittedCommands;
+            private set => lastSceneColorSubmission = new IndirectColorSubmissionStats(value, 0, 0);
+        }
         private bool _loggedFirstIndirectSubmission;
 #endif
 
-        internal void RecordIndirectSubmission(Camera camera, int count, string path)
+        internal void RecordIndirectSubmission(Camera camera, int count, string path,
+            int materialChanges = 0, int meshChanges = 0)
         {
             if (!camera) return;
+            var stats = new IndirectColorSubmissionStats(count, materialChanges, meshChanges);
 #if UNITY_EDITOR
             if (count > 0 && !_loggedFirstIndirectSubmission)
             {
                 _loggedFirstIndirectSubmission = true;
                 Debug.Log($"Fraxinus GPU Batcher: {camera.cameraType} camera '{camera.name}' submitted {count} indirect draws in the {path} pass.");
             }
-            if (camera.cameraType == CameraType.SceneView) lastSceneIndirectDraws = count;
+            if (camera.cameraType == CameraType.SceneView) lastSceneColorSubmission = stats;
 #endif
-            if (camera.cameraType == CameraType.Game) lastGameIndirectDraws = count;
+            if (camera.cameraType == CameraType.Game) lastGameColorSubmission = stats;
         }
 
         [System.Diagnostics.Conditional("UNITY_EDITOR")]

@@ -76,10 +76,8 @@ namespace Fraxinus.GPUBatcher
         private GPUBatcherBackendKind _backend;
         private bool usesIndirectBackend => _backend == GPUBatcherBackendKind.Indirect;
         private GPUBatcherBufferMode _vertexMode;
-        private bool _usesUniformPages => _vertexMode == GPUBatcherBufferMode.UBO;
         private bool _usesVertexTextures => _vertexMode == GPUBatcherBufferMode.Texture;
         private string _indirectVertexInputFailure;
-        public static bool usesUniformPages => activeBackend == GPUBatcherBackendKind.Indirect && s_instance._usesUniformPages;
         internal static string indirectVertexInputFailure => s_instance?._indirectVertexInputFailure;
         public static GPUBatcherBufferMode? activeIndirectBufferMode =>
             activeBackend == GPUBatcherBackendKind.Indirect
@@ -87,7 +85,7 @@ namespace Fraxinus.GPUBatcher
                 : (GPUBatcherBufferMode?)null;
 
         internal static bool TryResolveIndirectBufferMode(GPUBatcherBufferMode requested, bool isGles,
-            int vertexInputs, bool uniformSupported, bool texturesSupported, out GPUBatcherBufferMode resolved)
+            int vertexInputs, bool texturesSupported, out GPUBatcherBufferMode resolved)
         {
             resolved = requested == GPUBatcherBufferMode.Auto
                 ? (isGles && vertexInputs < 2 ? GPUBatcherBufferMode.Texture : GPUBatcherBufferMode.SSBO)
@@ -95,7 +93,6 @@ namespace Fraxinus.GPUBatcher
             return resolved switch
             {
                 GPUBatcherBufferMode.SSBO => vertexInputs >= 2,
-                GPUBatcherBufferMode.UBO => uniformSupported,
                 GPUBatcherBufferMode.Texture => texturesSupported,
                 _ => false
             };
@@ -105,15 +102,13 @@ namespace Fraxinus.GPUBatcher
         {
             bool isGles = SystemInfo.graphicsDeviceType == GraphicsDeviceType.OpenGLES3;
             int vertexInputs = SystemInfo.maxComputeBufferInputsVertex;
-            bool hasPages = false, hasTextures = false;
+            bool hasTextures = false;
 #if FRAXINUS_RP && (UNITY_6000_0_OR_NEWER || TUANJIE_1_8_OR_NEWER)
-            if (requested == GPUBatcherBufferMode.UBO)
-                hasPages = Backends.Indirect.IndirectUniformPages.IsSupported(out _);
             if (requested == GPUBatcherBufferMode.Texture ||
                 (requested == GPUBatcherBufferMode.Auto && isGles && vertexInputs < 2))
                 hasTextures = Backends.Indirect.IndirectVertexTextures.IsSupported(out _);
 #endif
-            return TryResolveIndirectBufferMode(requested, isGles, vertexInputs, hasPages, hasTextures, out resolved);
+            return TryResolveIndirectBufferMode(requested, isGles, vertexInputs, hasTextures, out resolved);
         }
 
         public static bool SupportsIndirectBufferMode(GPUBatcherBufferMode mode) =>
@@ -927,6 +922,9 @@ namespace Fraxinus.GPUBatcher
 
         private void OnEndCameraRendering(ScriptableRenderContext ctx, Camera camera)
         {
+#if FRAXINUS_RP && (UNITY_6000_0_OR_NEWER || TUANJIE_1_8_OR_NEWER)
+            if (_colorCountRequests?.Count > 0) FinishUnsubmittedColorCounts(camera);
+#endif
             ViewID viewID = GPUBatcherHelpers.GetViewID(camera);
             ReleaseIndirectView(camera);
             if (_cameraRenderData.TryGetValue(viewID, out var camData))
@@ -1252,7 +1250,6 @@ namespace Fraxinus.GPUBatcher
                 return;
 
             // signature buffer must exist before FlushStagedUploads can compute matrices
-            _uniformLodChunks?.Clear();
             if (_gpuSignatureBuffer == null && _renderSignatures.Count > 0)
             {
                 CachePrototypeBounds();

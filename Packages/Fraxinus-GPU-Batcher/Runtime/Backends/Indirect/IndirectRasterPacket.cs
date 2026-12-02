@@ -15,13 +15,13 @@ namespace Fraxinus.GPUBatcher.Backends.Indirect
         private OpaqueRasterPath _path;
         private int _layerMask;
         private bool _depthPrimed;
-        private IndirectUniformPages _pages;
         private IndirectVertexTextures _textures;
         private Camera _camera;
+        private int[] _order;
 
         internal void Prepare(Camera camera, OpaqueRasterPath path, int layerMask, bool depthPrimed,
             List<GPUBatcherRenderer.IndirectDraw> draws, BufferHandle args, BufferHandle visibility, BufferHandle matrices,
-            IndirectUniformPages pages, IndirectVertexTextures textures)
+            IndirectVertexTextures textures, int[] order)
         {
             _path = path;
             _layerMask = layerMask;
@@ -30,18 +30,13 @@ namespace Fraxinus.GPUBatcher.Backends.Indirect
             _args = args;
             _visibility = visibility;
             _matrices = matrices;
-            _pages = pages;
             _textures = textures;
             _camera = camera;
+            _order = order;
         }
 
         public void DeclareResources(IRasterRenderGraphBuilder builder)
         {
-            if (_pages != null)
-            {
-                _pages.DeclareRasterResources(builder);
-                return;
-            }
             builder.UseBuffer(_args, AccessFlags.Read);
             if (_textures != null)
             {
@@ -54,29 +49,58 @@ namespace Fraxinus.GPUBatcher.Backends.Indirect
 
         public void Execute(RasterCommandBuffer cmd)
         {
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            const string marker = "FraxinusGPUBatcher.Indirect.Draw";
+            cmd.BeginSample(marker);
+#endif
+            ExecuteDraws(cmd);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            cmd.EndSample(marker);
+#endif
+        }
+
+        private void ExecuteDraws(RasterCommandBuffer cmd)
+        {
             GraphicsBuffer arguments = _args;
             int count = 0;
-            foreach (var draw in _draws)
+            int materialChanges = 0, meshChanges = 0;
+            bool color = _path == OpaqueRasterPath.GBuffer || _path == OpaqueRasterPath.Forward;
+            Material lastMaterial = null;
+            Mesh lastMesh = null;
+            for (int i = 0; i < _draws.Count; i++)
             {
+                var draw = _draws[_order == null ? i : _order[i]];
                 if ((_layerMask & (1 << draw.layer)) == 0) continue;
-                var binding = draw.binding;
-                int pass = _path switch
-                {
-                    OpaqueRasterPath.GBuffer => _depthPrimed ? binding.gbufferPrimedPass : binding.gbufferPass,
-                    OpaqueRasterPath.Forward => _depthPrimed ? binding.forwardPrimedPass : binding.forwardPass,
-                    OpaqueRasterPath.DepthOnly => binding.depthPass,
-                    OpaqueRasterPath.DepthNormals => binding.depthNormalsPass,
-                    _ => -1
-                };
+                int pass = PassIndex(draw.binding, _path, _depthPrimed);
                 if (pass < 0) continue;
                 cmd.DrawMeshInstancedIndirect(draw.mesh, draw.submesh, draw.material, pass,
                     arguments, draw.argsOffsetBytes, draw.properties);
+                if (color)
+                {
+                    if (count != 0)
+                    {
+                        if (!ReferenceEquals(lastMaterial, draw.material)) ++materialChanges;
+                        if (!ReferenceEquals(lastMesh, draw.mesh)) ++meshChanges;
+                    }
+                    lastMaterial = draw.material;
+                    lastMesh = draw.mesh;
+                }
                 ++count;
             }
-            if (_path == OpaqueRasterPath.GBuffer || _path == OpaqueRasterPath.Forward)
+            if (color)
                 GPUBatcherRenderer.activeIndirectRenderer?.RecordIndirectSubmission(_camera, count,
-                    _path == OpaqueRasterPath.GBuffer ? "Draw GBuffer" : "Draw Objects Pass");
+                    _path == OpaqueRasterPath.GBuffer ? "Draw GBuffer" : "Draw Objects Pass",
+                    materialChanges, meshChanges);
         }
+
+        internal static int PassIndex(IndirectMaterialBinding binding, OpaqueRasterPath path, bool primed) => path switch
+        {
+            OpaqueRasterPath.GBuffer => primed ? binding.gbufferPrimedPass : binding.gbufferPass,
+            OpaqueRasterPath.Forward => primed ? binding.forwardPrimedPass : binding.forwardPass,
+            OpaqueRasterPath.DepthOnly => binding.depthPass,
+            OpaqueRasterPath.DepthNormals => binding.depthNormalsPass,
+            _ => -1
+        };
     }
 }
 #endif

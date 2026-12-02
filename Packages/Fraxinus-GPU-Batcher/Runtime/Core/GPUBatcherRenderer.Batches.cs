@@ -264,7 +264,7 @@ namespace Fraxinus.GPUBatcher
         {
             public Mesh mesh;
             public Material material;
-            public int submeshIndex, signatureIndex, lodLevel, visibleBase, visibleCapacity, argsByteOffset, layer;
+            public int submeshIndex, signatureIndex, visibleBase, argsByteOffset, layer;
             public uint renderingLayerMask;
             public bool flipWinding, crossFade;
         }
@@ -298,8 +298,7 @@ namespace Fraxinus.GPUBatcher
             batch = new IndirectCameraBatch
             {
                 mesh = info.mesh, material = info.material, submeshIndex = info.submeshIndex, signatureIndex = info.signatureIndex,
-                lodLevel = info.lodLevel, visibleBase = (int)bucket.bufferOffset,
-                visibleCapacity = math.min((int)bucket.maxSlots, _protoInstanceCounts[info.signatureIndex]),
+                visibleBase = (int)bucket.bufferOffset,
                 argsByteOffset = commandIndex * k_indirectArgsStride,
                 layer = range.layer, renderingLayerMask = range.renderingLayerMask,
                 flipWinding = slot.flipWinding, crossFade = slot.hasFadePartner
@@ -1836,7 +1835,6 @@ namespace Fraxinus.GPUBatcher
             // ensure cpu scratch is large enough
             if (!_gpuSignatureScratch.IsCreated || _gpuSignatureScratch.Length < requiredLen)
             {
-                if (_gpuSignatureScratch.IsCreated) _uniformLodChunks?.Clear();
                 _gpuSignatureScratch.DisposeIfCreated();
                 _gpuSignatureScratch = new NativeArray<GPUSignatureData>(requiredLen, Allocator.Persistent);
             }
@@ -1924,9 +1922,6 @@ namespace Fraxinus.GPUBatcher
                 return new GPUSignatureData { flags0 = 0, lodScreenSizes01 = GPUSignatureData.PackHalf2(1f, 1f), lodScreenSizes23 = GPUSignatureData.PackHalf2(1f, 1f), lodScreenSizes45 = GPUSignatureData.PackHalf2(1f, 1f), lodScreenSizes67 = GPUSignatureData.PackHalf2(1f, 1f) };
 
             var proto = _renderSignatures[p];
-            // A changed local center can survive in the GPU cull data of existing slots.
-            if (_uniformLodChunks?.Count > 0 && math.any(_protoBoundsCenter[p] != _gpuSignatureScratch[p].boundsCenter))
-                _uniformLodChunks.Clear();
             GetLODScreenSizes(proto, out var s0, out var s1);
             GetLODFadeWidths(proto, out var w0, out var w1);
 

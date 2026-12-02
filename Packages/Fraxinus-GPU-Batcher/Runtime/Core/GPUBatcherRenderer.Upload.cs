@@ -526,7 +526,6 @@ namespace Fraxinus.GPUBatcher
             int liveOffset, int count)
         {
             if (count <= 0 || !_stagingCpuArray.IsCreated) return;
-            ForgetUniformLodSlot(liveOffset);
             _poolStagedFrame[liveOffset / k_poolSize] = _renderCycleCounter;
 
             int remaining = count;
@@ -597,7 +596,6 @@ namespace Fraxinus.GPUBatcher
                 int slot = slotIndices[i];
                 if ((uint)slot < (uint)stampSlots)
                 {
-                    ForgetUniformLodSlot(slot);
                     _poolStagedFrame[slot / k_poolSize] = _renderCycleCounter;
                     _poolRmwStagedFrame[slot / k_poolSize] = _renderCycleCounter;
                 }
@@ -1431,7 +1429,6 @@ namespace Fraxinus.GPUBatcher
             int totalSlots = _poolCapacity * k_poolSize;
             if (globalSlotIndex < 0 || globalSlotIndex >= totalSlots) return;
             if (_ptrSlotProtoIndex[globalSlotIndex] < 0) return; // slot not in use
-            ForgetUniformLodSlot(globalSlotIndex);
             _poolStagedFrame[globalSlotIndex / k_poolSize] = _renderCycleCounter;
             _poolRmwStagedFrame[globalSlotIndex / k_poolSize] = _renderCycleCounter;
 

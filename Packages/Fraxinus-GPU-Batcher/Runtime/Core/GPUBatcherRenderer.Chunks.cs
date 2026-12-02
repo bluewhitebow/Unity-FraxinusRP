@@ -287,7 +287,6 @@ namespace Fraxinus.GPUBatcher
             int protoCount = _renderSignatures.Count;
             _protoBreakdownStride = protoCount;
             _chunkProtoBreakdown.DisposeIfCreated();
-            _uniformLodChunks = null;
             _chunkProtoBreakdown = new NativeArray<int>(maxChunks * protoCount, Allocator.Persistent);
             _chunkHasAnimatedCrossfade = new NativeArray<bool>(maxChunks, Allocator.Persistent);
             _chunkLayerMask = new NativeArray<uint>(maxChunks, Allocator.Persistent);
@@ -1294,7 +1293,6 @@ namespace Fraxinus.GPUBatcher
         #if DEBUG
             _totalInstanceCount -= _chunks[chunkId].instanceCount;
         #endif
-            _uniformLodChunks?.Remove(chunkId);
             // bump generation on rewrite so prior InstanceLinks/ChunkLinks fail IsAlive
             if (_chunks[chunkId].isWritten)
                 _chunkGeneration[chunkId]++;
@@ -1435,10 +1433,6 @@ namespace Fraxinus.GPUBatcher
             float maxDist = 0f;
             bool anyUnlimited = false;
             bool cascadeMaxed = false;
-            int firstProto = instances[0].signatureIndex;
-            bool certifyLod = CanCertifyUniformLod(firstProto);
-            UniformLodChunk certificate = new() { prototype = firstProto, scaleRange = new float2(float.MaxValue, 0f) };
-            float3 min = bounds.min, max = bounds.max;
 
             // fused per-pool loop: bookkeeping + breakdown + shadow reduction + flip count
             {
@@ -1457,7 +1451,6 @@ namespace Fraxinus.GPUBatcher
                     {
                         var inst = instances[srcIdx + s];
                         int pi = inst.signatureIndex;
-                        if (certifyLod) certifyLod = IncludeUniformLodInstance(ref certificate, in inst, min, max);
 
                         _slotProtoIndex[slotBase + s] = pi;
 
@@ -1518,12 +1511,6 @@ namespace Fraxinus.GPUBatcher
                     remaining -= slotsFilled;
                     srcIdx += slotsFilled;
                 }
-            }
-
-            if (certifyLod)
-            {
-                _uniformLodChunks ??= new();
-                _uniformLodChunks[chunkId] = certificate;
             }
 
             // per-proto instance count totals + HWM
@@ -1717,7 +1704,6 @@ namespace Fraxinus.GPUBatcher
 #if DEBUG
             using var _fc = s_markerFreeChunk.Auto();
 #endif
-            _uniformLodChunks?.Remove(chunkId);
         #if DEBUG
             _totalInstanceCount -= _chunks[chunkId].instanceCount;
         #endif
@@ -2582,7 +2568,6 @@ namespace Fraxinus.GPUBatcher
             }
 
             var rcCd = _chunks[chunkId];
-            _uniformLodChunks?.Remove(chunkId);
             rcCd.bounds = newBounds;
             _chunks[chunkId] = rcCd;
 

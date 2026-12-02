@@ -124,7 +124,7 @@ namespace Fraxinus.GPUBatcher
             new DebugUI.BoolField
             {
                 displayName = "Compute Per-View Stats",
-                tooltip = "Read back rendered instance, triangle and vertex counts. See Project Settings > Graphics > Fraxinus GPU Batcher > Runtime Statistics for details.",
+                tooltip = "Read back rendered instance, triangle and vertex counts. See Project Settings > Graphics > Fraxinus GPU Batcher > Diagnostics for per-view results.",
                 flags = DebugUI.Flags.EditorOnly,
                 getter = () => GPUBatcherRenderer.initializedRenderer?.computeRenderedTriangles ?? false,
                 setter = value =>

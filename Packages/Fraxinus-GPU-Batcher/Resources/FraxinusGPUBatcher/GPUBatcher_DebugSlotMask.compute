@@ -1,0 +1,51 @@
+#pragma kernel SlotMaskBuffer
+#pragma kernel SlotMaskBufferRawArgs QUERY_RAW_ARGS
+#pragma kernel SlotMaskAtlas QUERY_ATLAS
+#pragma kernel SlotMaskAtlasRawArgs QUERY_ATLAS QUERY_RAW_ARGS
+
+uint4 _QuerySlotIds[8];
+uint _QuerySlotCount, _QueryVisibleBase, _QueryCountOffset, _QueryWidthShift;
+#ifdef QUERY_RAW_ARGS
+ByteAddressBuffer _QueryArgs;
+#else
+StructuredBuffer<uint> _QueryArgs;
+#endif
+#ifdef QUERY_ATLAS
+Texture2D<uint> _QueryAtlas;
+#else
+ByteAddressBuffer _QueryVisible;
+#endif
+RWStructuredBuffer<uint> _QueryResult;
+groupshared uint hits;
+
+void Gather(uint lane)
+{
+    if (lane == 0u) hits = 0u;
+    GroupMemoryBarrierWithGroupSync();
+#ifdef QUERY_RAW_ARGS
+    uint count = _QueryArgs.Load(_QueryCountOffset);
+#else
+    uint count = _QueryArgs[_QueryCountOffset / 4u];
+#endif
+    uint localHits = 0u;
+    for (uint index = lane; index < count; index += 64u)
+    {
+        uint entry = _QueryVisibleBase + index;
+#ifdef QUERY_ATLAS
+        uint packed = _QueryAtlas.Load(int3(entry & ((1u << _QueryWidthShift) - 1u), entry >> _QueryWidthShift, 0));
+#else
+        uint packed = _QueryVisible.Load(entry * 4u);
+#endif
+        uint slot = packed & 0x00ffffffu;
+        for (uint i = 0u; i < _QuerySlotCount; ++i)
+            if (slot == _QuerySlotIds[i >> 2u][i & 3u]) localHits |= 1u << i;
+    }
+    if (localHits != 0u) InterlockedOr(hits, localHits);
+    GroupMemoryBarrierWithGroupSync();
+    if (lane == 0u) _QueryResult[0] = hits;
+}
+
+[numthreads(64, 1, 1)] void SlotMaskBuffer(uint lane : SV_GroupIndex) { Gather(lane); }
+[numthreads(64, 1, 1)] void SlotMaskBufferRawArgs(uint lane : SV_GroupIndex) { Gather(lane); }
+[numthreads(64, 1, 1)] void SlotMaskAtlas(uint lane : SV_GroupIndex) { Gather(lane); }
+[numthreads(64, 1, 1)] void SlotMaskAtlasRawArgs(uint lane : SV_GroupIndex) { Gather(lane); }

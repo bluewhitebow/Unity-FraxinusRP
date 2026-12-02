@@ -73,7 +73,7 @@ UltraRP 的 Target 内部 API 需要配套 Shader Graph 分支。它的版本仍
 
 在使用 Unity 6 或团结引擎 1.8.0+ 且支持原生 BRG 间接绘制的设备上，GPU Batcher 注册实例、上传变换、剔除相机及阴影候选对象、选择 LOD 并提交原生 BRG 间接绘制。通过 API 注册实例前，请检查 `GPUBatcherRenderer.canSubmitDraws`。在官方 Unity 2022.3 或不受支持的设备上，该属性为 false，`GPUBatcherRenderer.instance` 返回 null，GameObject 和地形植被仍由 Unity 自身的渲染器绘制。详见 [GPU Batcher 包说明](../Packages/Fraxinus-GPU-Batcher/README.md)。
 
-在 **Project Settings > Graphics > Fraxinus GPU Batcher > Drawing backend** 中选择 **BRG** 或 **Indirect**。BRG 支持阴影投射、SpeedTree 风和纯烘焙组。实验性的 Indirect 后端在相机的不透明绘制通道中提交受支持的地形植被和显式启用的静态组。上传期间，或植被原型需要后端尚未支持的功能时，Terrain 会继续绘制自己的植被。
+在 **Project Settings > Graphics > Fraxinus GPU Batcher > Rendering > Backend** 中选择 **BRG** 或 **Indirect**。BRG 支持阴影投射、SpeedTree 风和纯烘焙组。实验性的 Indirect 后端在相机的不透明绘制通道中提交受支持的地形植被和显式启用的静态组。上传期间，或植被原型需要后端尚未支持的功能时，Terrain 会继续绘制自己的植被。
 
 从定制 Unity 2022 后端升级时，请清理项目中单独复制的旧 NativeContract 插件。已有的纯烘焙组可在检视面板中使用 **Expand** 恢复源 GameObject。仅通过 API 创建的实例需要设备和引擎均支持原生 BRG 间接绘制。在受支持的设备上执行 **Bake** 时，打包数据后会移除源子对象。详见 [GPU Batcher 移植说明](../Packages/Fraxinus-GPU-Batcher/Documentation~/Port.md)。
 
@@ -81,7 +81,7 @@ UltraRP 的 Target 内部 API 需要配套 Shader Graph 分支。它的版本仍
 
 BRG 实现替换了旧 GPUInstancer 代码、Profile、公开 API 和可导入示例，不提供自动迁移。已有项目数据需要按新组件与配置重建；UPM 标识和 `0.1.0` 版本号不变，不代表这些契约仍兼容。
 
-构建 Player 时，请将 **Project Settings > Graphics > Shader Stripping > BatchRendererGroup Variants** 设为 **Keep All**。通过 **Edit > Project Settings > Graphics > Fraxinus GPU Batcher** 编辑 Player 使用的配置。在 **Window > Analysis > Rendering Debugger** 的 **GPU Batcher** 面板调整剔除开关、查看 Scene 视图诊断；GPU Batcher 设置中的 **Runtime Statistics** 显示实例和绘制命令数量。实时计数需要编译时启用 `DEBUG`。配置会在 `Assets/FraxinusGPUBatcherData/FraxinusGPUBatcherConfig.asset` 自动查找或创建，优先使用已有项目配置，修复 Shader 引用，并将选定配置加入 Player Settings 的 Preloaded Assets。GameObject 和地形注册改用新的 `GPUBatcher*`／`TerrainGPUBatcherRegisterer` 组件。
+构建 Player 时，请将 **Project Settings > Graphics > Shader Stripping > BatchRendererGroup Variants** 设为 **Keep All**。通过 **Edit > Project Settings > Graphics > Fraxinus GPU Batcher** 编辑 Player 使用的配置。在 **Window > Analysis > Rendering Debugger** 的 **GPU Batcher** 面板调整剔除开关、查看 Scene 视图诊断；GPU Batcher 设置中的 **Diagnostics** 显示实例和绘制命令数量。实时计数需要编译时启用 `DEBUG`。配置会在 `Assets/FraxinusGPUBatcherData/FraxinusGPUBatcherConfig.asset` 自动查找或创建，优先使用已有项目配置，修复 Shader 引用，并将选定配置加入 Player Settings 的 Preloaded Assets。GameObject 和地形注册改用新的 `GPUBatcher*`／`TerrainGPUBatcherRegisterer` 组件。
 
 Core、FraxinusRP 与 Shader Graph 必须使用同一修订的配套版本。Core 通过 `NativeObjectChangeTracker` 提供原生 ObjectDispatcher 追踪；RP 的 `InjectPass.ShouldExecute` 钩子让 HZB 历史选择最后一个受支持的不透明 Pass。Shader Graph 提供 SpeedTree 8 DOTS 风参数映射，并在 Player 构建中保留内部风捕获 Pass。BRG 包自己管理历史 HZB 与当前帧重测：历史在不透明渲染后生成，不要求完整预通道；重测会申请完整预通道深度。这替代了旧 GPU Batcher 对 `HiZDepthHistory` 的使用。
 

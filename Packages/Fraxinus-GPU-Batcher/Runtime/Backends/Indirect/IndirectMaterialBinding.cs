@@ -9,33 +9,11 @@ namespace Fraxinus.GPUBatcher
     {
         const string ShaderResource = "FraxinusGPUBatcherIndirectLit";
         const string TextureShaderResource = "FraxinusGPUBatcherIndirectTextureLit";
-        const string PageShaderResource = "FraxinusGPUBatcherIndirectPageLit";
-        const string LargePageShaderResource = "FraxinusGPUBatcherIndirectLargePageLit";
-        const int SmallPageInstances = 240;
-        const int LargePageInstances = 992;
-        const int InstanceBytes = 48 + 1; // packed O2W, plus a signed byte in the page's fade table
-#if UNITY_EDITOR
-        // Set before creating a test renderer and its materials.
-        internal static bool ForceSmallUniformPagesForTests { get; set; }
-#endif
-        internal static int UniformPageInstanceCount
-        {
-            get
-            {
-#if UNITY_EDITOR
-                if (ForceSmallUniformPagesForTests) return SmallPageInstances;
-#endif
-                return SystemInfo.maxConstantBufferSize >= LargePageInstances * InstanceBytes
-                    ? LargePageInstances : SmallPageInstances;
-            }
-        }
-        internal static int UniformPageByteSize => UniformPageInstanceCount * InstanceBytes;
-        static Shader s_shader, s_textureShader, s_pageShader, s_largePageShader;
+        static Shader s_shader, s_textureShader;
         static readonly int s_matrixAtlas = Shader.PropertyToID("_FraxinusIndirectMatrixAtlas");
         static readonly int s_visibilityAtlas = Shader.PropertyToID("_FraxinusIndirectVisibilityAtlas");
         static readonly int s_matrixWidthShift = Shader.PropertyToID("_FraxinusIndirectMatrixWidthShift");
         static readonly int s_visibilityWidthShift = Shader.PropertyToID("_FraxinusIndirectVisibilityWidthShift");
-        static readonly int s_uniformPage = Shader.PropertyToID("_FraxinusIndirectPage");
         static readonly int s_matrices = Shader.PropertyToID("_FraxinusIndirectMatrices");
         static readonly int s_visibility = Shader.PropertyToID("_FraxinusIndirectVisibility");
         static readonly int s_base = Shader.PropertyToID("_FraxinusIndirectVisibleBase");
@@ -63,29 +41,18 @@ namespace Fraxinus.GPUBatcher
             gbufferPrimedPass = adapted.FindPass("GBufferPrimed");
         }
 
-        static Shader GetShader(bool useUniformPages, bool useVertexTextures)
+        static Shader GetShader(bool useVertexTextures)
         {
             if (useVertexTextures)
             {
                 if (!s_textureShader) s_textureShader = Resources.Load<Shader>(TextureShaderResource);
                 return s_textureShader;
             }
-            if (useUniformPages)
-            {
-                if (UniformPageInstanceCount == LargePageInstances)
-                {
-                    if (!s_largePageShader) s_largePageShader = Resources.Load<Shader>(LargePageShaderResource);
-                    return s_largePageShader;
-                }
-                if (!s_pageShader) s_pageShader = Resources.Load<Shader>(PageShaderResource);
-                return s_pageShader;
-            }
             if (!s_shader) s_shader = Resources.Load<Shader>(ShaderResource);
             return s_shader;
         }
 
-        internal static bool CanAdapt(Material source, out string reason, bool useUniformPages = false,
-            bool useVertexTextures = false)
+        internal static bool CanAdapt(Material source, out string reason, bool useVertexTextures = false)
         {
             if (!source || !source.shader || source.shader.name != "Ultra Render Pipeline/Lit" || !source.shader.isSupported)
                 reason = "The indirect experiment accepts the Fraxinus Lit shader only.";
@@ -104,18 +71,18 @@ namespace Fraxinus.GPUBatcher
                 reason = "The source material has disabled a required pass.";
             else
             {
-                var shader = GetShader(useUniformPages, useVertexTextures);
+                var shader = GetShader(useVertexTextures);
                 reason = shader && shader.isSupported ? null : "The indirect Lit shader is unavailable on this device.";
             }
             return reason == null;
         }
 
         internal static bool TryCreate(Material source, out IndirectMaterialBinding binding, out string reason,
-            bool useUniformPages = false, bool useVertexTextures = false)
+            bool useVertexTextures = false)
         {
             binding = null;
-            if (!CanAdapt(source, out reason, useUniformPages, useVertexTextures)) return false;
-            var adapted = new Material(GetShader(useUniformPages, useVertexTextures));
+            if (!CanAdapt(source, out reason, useVertexTextures)) return false;
+            var adapted = new Material(GetShader(useVertexTextures));
             adapted.CopyPropertiesFromMaterial(source);
             adapted.name = source.name + " (Fraxinus Indirect)";
             adapted.hideFlags = HideFlags.HideAndDontSave;
@@ -141,13 +108,6 @@ namespace Fraxinus.GPUBatcher
             block.SetBuffer(s_matrices, matrices);
             block.SetBuffer(s_visibility, visibility);
             block.SetInteger(s_base, visibleBase);
-            SetLightingAndFade(block, crossFade, renderingLayerMask);
-        }
-
-        internal static void SetPageDrawProperties(MaterialPropertyBlock block, GraphicsBuffer constants,
-            int pageOffsetBytes, bool crossFade, uint renderingLayerMask = 1u)
-        {
-            block.SetConstantBuffer(s_uniformPage, constants, pageOffsetBytes, UniformPageByteSize);
             SetLightingAndFade(block, crossFade, renderingLayerMask);
         }
 

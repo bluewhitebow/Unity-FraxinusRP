@@ -31,9 +31,17 @@ namespace Fraxinus.GPUBatcher.Editor
             }
 
             var config = (GPUBatcherConfig)target;
+            DrawPreloadWarnings(config);
+            serializedObject.Update();
+            DrawConfigInspector(serializedObject, config);
+            serializedObject.ApplyModifiedProperties();
+        }
+
+        internal static void DrawPreloadWarnings(GPUBatcherConfig config)
+        {
             var preloaded = PlayerSettings.GetPreloadedAssets();
             int preloadedCount = CountPreloadedConfigs(preloaded);
-            bool isActive = IsActiveConfig(config, preloaded);
+            var active = GetPreloadedConfig(preloaded);
 
             if (preloadedCount > 1)
             {
@@ -46,22 +54,14 @@ namespace Fraxinus.GPUBatcher.Editor
                     SetAsActiveConfig(config);
                 }
             }
-            else if (isActive)
+            else if (active != config)
             {
-                EditorGUILayout.HelpBox("This is the active config (registered in Preloaded Assets).", MessageType.Info);
-            }
-            else
-            {
-                EditorGUILayout.HelpBox("This is NOT the active config.", MessageType.Warning);
+                EditorGUILayout.HelpBox("This configuration is inactive. Choose Set This As Active to use it in the Editor and Player.", MessageType.Warning);
                 EditorGUILayout.BeginHorizontal();
-                if (GUILayout.Button("Select Active Config"))
+                if (active && GUILayout.Button("Select Active Config"))
                 {
-                    var active = GetPreloadedConfig(preloaded);
-                    if (active != null)
-                    {
-                        Selection.activeObject = active;
-                        EditorGUIUtility.PingObject(active);
-                    }
+                    Selection.activeObject = active;
+                    EditorGUIUtility.PingObject(active);
                 }
                 if (GUILayout.Button("Set This As Active"))
                 {
@@ -69,12 +69,6 @@ namespace Fraxinus.GPUBatcher.Editor
                 }
                 EditorGUILayout.EndHorizontal();
             }
-
-            EditorGUILayout.Space();
-
-            serializedObject.Update();
-            DrawConfigInspector(serializedObject, config);
-            serializedObject.ApplyModifiedProperties();
         }
 
         private static int CountPreloadedConfigs(Object[] preloaded)
@@ -96,16 +90,6 @@ namespace Fraxinus.GPUBatcher.Editor
                     return config;
             }
             return null;
-        }
-
-        private static bool IsActiveConfig(GPUBatcherConfig config, Object[] preloaded)
-        {
-            foreach (var asset in preloaded)
-            {
-                if (asset is GPUBatcherConfig preloadedConfig)
-                    return preloadedConfig == config;
-            }
-            return false;
         }
 
         private static void SetAsActiveConfig(GPUBatcherConfig config)
@@ -140,42 +124,14 @@ namespace Fraxinus.GPUBatcher.Editor
             while (prop.NextVisible(enterChildren))
             {
                 enterChildren = false;
-                if (prop.name == "m_Script") continue;
+                if (prop.name is "m_Script" or nameof(GPUBatcherConfig.cullingShader) or nameof(GPUBatcherConfig.uploadShader)
+                    or nameof(GPUBatcherConfig.occlusionShader) or nameof(GPUBatcherConfig.pickingShader)) continue;
 
-                if (prop.name == nameof(GPUBatcherConfig.indirectBufferMode))
+                if (prop.name == nameof(GPUBatcherConfig.indirectBufferMode) || prop.name == nameof(GPUBatcherConfig.optimizeIndirectDrawOrder))
                 {
                     if ((GPUBatcherBackendKind)configSO.FindProperty(nameof(GPUBatcherConfig.backend)).intValue ==
                         GPUBatcherBackendKind.Indirect)
-                    {
                         EditorGUILayout.PropertyField(prop);
-                        if (config == GPUBatcherConfig.instance)
-                        {
-                            EditorGUILayout.LabelField("Active Instance Buffer",
-                                GPUBatcherRenderer.activeIndirectBufferMode?.ToString() ?? "No active indirect renderer");
-                            if (!GPUBatcherRenderer.SupportsIndirectBufferMode((GPUBatcherBufferMode)prop.intValue))
-                                EditorGUILayout.HelpBox("The selected instance buffer mode is unavailable on this graphics device.", MessageType.Warning);
-                        }
-                    }
-                    continue;
-                }
-
-                if (prop.name == nameof(GPUBatcherConfig.backend))
-                {
-                    EditorGUILayout.PropertyField(prop);
-                    if (config == GPUBatcherConfig.instance)
-                    {
-                        var active = GPUBatcherRenderer.activeBackend;
-                        EditorGUILayout.LabelField("Active Backend", active?.ToString() ?? "No active renderer");
-                        if (active == GPUBatcherBackendKind.Indirect && GPUBatcherRenderer.initializedRenderer is { } renderer)
-                        {
-                            var viewCounts = $"Game {renderer.lastGameIndirectDraws}   /   Scene {renderer.lastSceneIndirectDraws}";
-                            EditorGUILayout.LabelField(new GUIContent("Last Indirect Draw Calls",
-                                "Color pass commands submitted by the last Game and Scene views. UBO totals include reserved pages with zero visible instances."), new GUIContent(viewCounts));
-                            EditorGUILayout.LabelField("Last Main Camera Occlusion", renderer.GetLastHZBCull(Camera.main));
-                        }
-                        if (UnityEngine.FrameDebugger.enabled)
-                            EditorGUILayout.HelpBox("Frame Debugger is enabled. Capture a new frame after switching backends to inspect its draw calls.", MessageType.Info);
-                    }
                     continue;
                 }
 

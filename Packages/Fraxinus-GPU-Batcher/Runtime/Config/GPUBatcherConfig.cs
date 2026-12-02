@@ -17,12 +17,12 @@ namespace Fraxinus.GPUBatcher
     {
         Auto = 0,
         SSBO = 1,
-        UBO = 2,
+        // Value 2 belonged to a retired mode. Keep Texture at 3 for serialized assets.
         Texture = 3
     }
 
     /// <summary>Project settings shared by the GPU Batcher drawing backends.</summary>
-    public class GPUBatcherConfig : ScriptableObject
+    public class GPUBatcherConfig : ScriptableObject, ISerializationCallbackReceiver
     {
         private static GPUBatcherConfig s_instance;
         private static bool s_configMissing;
@@ -485,8 +485,19 @@ namespace Fraxinus.GPUBatcher
         public GPUBatcherBackendKind backend = GPUBatcherBackendKind.BRG;
 
         [InspectorName("Instance Buffer Mode")]
-        [Tooltip("How indirect vertex shaders read instance transforms. Auto uses SSBO when supported, or vertex textures on GLES devices without two vertex storage inputs. UBO pages can be selected for comparison.")]
+        [Tooltip("How indirect vertex shaders read instance transforms. Auto uses SSBO when supported, or vertex textures on GLES devices without two vertex storage inputs.")]
         public GPUBatcherBufferMode indirectBufferMode = GPUBatcherBufferMode.Auto;
+
+        void ISerializationCallbackReceiver.OnBeforeSerialize() { }
+
+        void ISerializationCallbackReceiver.OnAfterDeserialize()
+        {
+            if ((int)indirectBufferMode == 2)
+                indirectBufferMode = GPUBatcherBufferMode.Auto;
+        }
+
+        [Tooltip("Group opaque Indirect submissions to reduce material and mesh changes. Disable for content that relies on the order of overlapping surfaces at equal depth.")]
+        public bool optimizeIndirectDrawOrder = true;
 
         [Header("Compute Shaders")]
         [Tooltip("Compute shader for hierarchical GPU culling, LOD selection, and shadow cascade filtering.")]
@@ -519,7 +530,7 @@ namespace Fraxinus.GPUBatcher
             if (_useGPUOcclusionCulling == value) return;
             _useGPUOcclusionCulling = value;
             if (GPUBatcherRenderer.hasInstance)
-                GPUBatcherRenderer.instance.OnGPUOcclusionToggled();
+                GPUBatcherRenderer.instance?.OnGPUOcclusionToggled();
         }
 
         [Tooltip("Request a complete depth prepass in Fraxinus RP, then repeat GPU culling against its current-frame HZB before opaque rendering.")]
